@@ -1,0 +1,13 @@
+{
+  "name": "eleclyra-compiler-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight avr-gcc / arm-none-eabi-gcc compilation microservice for Eleclyra.",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -1,0 +1,160 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-void: #05080f;
+  --bg-panel: rgba(8, 13, 26, 0.80);
+  --border-subtle: rgba(56, 189, 248, 0.18);
+  --accent-cyan: #00f0ff;
+  --scrollbar-thumb: #64748b;
+  --scrollbar-track: #0b1120;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  accent-color: var(--accent-cyan);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-void);
+  color: #e2e8f0;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-panel {
+  background: var(--bg-panel);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--border-subtle);
+}
+
+.scroller {
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .scroller::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .scroller::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  .scroller::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* Native top-layer modal scroll containment (prevent background scrolling) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(2, 6, 17, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+/* Accessible bottom instrument tabs (WCAG 1.4.1 shape underline survives forced-colors) */
+.eleclyra-tab {
+  position: relative;
+  flex: none;
+  white-space: nowrap;
+}
+
+.eleclyra-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px 0 4px;
+  border-block-end: 2px solid var(--accent-cyan);
+}
+
+/* Semantic scrollable protocol packet timeline table */
+.eleclyra-table-wrap {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+.eleclyra-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+.eleclyra-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+.eleclyra-cell-ellipsis {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eleclyra-url-input:user-invalid {
+  border-color: #f43f5e;
+  background-color: rgba(136, 19, 55, 0.25);
+}
+
+.eleclyra-url-input:user-valid {
+  border-color: #10b981;
+}
+
+/* Accessible top-layer toast stack (persistent-toast-notifications baseline + fallbacks) */
+.eleclyra-toast-tray {
+  position: fixed;
+  inset: 3.75rem 0.75rem auto auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  width: min(23rem, calc(100vw - 1.5rem));
+  display: none;
+  flex-direction: column;
+  gap: 0.5rem;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  transition-behavior: allow-discrete;
+}
+
+.eleclyra-toast-tray:is(:popover-open, .\:popover-open) {
+  display: flex;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@starting-style {
+  .eleclyra-toast-tray:is(:popover-open, .\:popover-open) {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@supports not selector(:popover-open) {
+  [popover].eleclyra-toast-tray:not(.\:popover-open) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eleclyra-toast-tray {
+    transition: none;
+    transform: none;
+  }
+}

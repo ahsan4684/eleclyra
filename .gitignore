@@ -1,0 +1,23 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# local environment and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.npmrc
+.claude/
+CLAUDE.md
+.tmp-*
+
+# test and tool output
+test-results/
+playwright-report/
+blob-report/
+coverage/
+*.log
+.DS_Store
+Thumbs.db

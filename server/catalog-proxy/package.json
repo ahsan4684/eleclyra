@@ -1,0 +1,10 @@
+{
+  "name": "eleclyra-catalog-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "External KiCad (.kicad_sym), LCSC, and SnapMagic catalog resolver proxy for Eleclyra.",
+  "scripts": {
+    "start": "node index.js"
+  }
+}
