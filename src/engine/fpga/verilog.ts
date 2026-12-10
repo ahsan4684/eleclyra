@@ -14,13 +14,21 @@ export interface SignalDecl {
   msb: number;
   lsb: number;
   width: number;
+  /** Number of words when declared as a memory: `reg [7:0] mem [0:15]` */
+  depth?: number;
 }
+
+/** Widest vector the interpreter can hold exactly (values are kept as JS numbers between steps) */
+export const MAX_VECTOR_BITS = 53;
 
 export type ExprNode =
   | { kind: 'literal'; value: number; width: number; zMask?: number }
   | { kind: 'ident'; name: string }
   | { kind: 'index'; name: string; index: ExprNode }
   | { kind: 'slice'; name: string; msb: number; lsb: number }
+  /** Indexed part-select `v[base +: width]` / `v[base -: width]` */
+  | { kind: 'pslice'; name: string; base: ExprNode; width: number; down: boolean }
+  | { kind: 'call'; name: string; args: ExprNode[] }
   | { kind: 'concat'; items: ExprNode[] }
   | { kind: 'unary'; op: '~' | '!' | '-' | '&' | '|' | '^' | '~&' | '~|' | '~^'; arg: ExprNode }
   | {
@@ -53,6 +61,7 @@ export type StmtNode =
   | { kind: 'block'; stmts: StmtNode[] }
   | { kind: 'assign'; target: LValue; expr: ExprNode; nonBlocking: boolean }
   | { kind: 'if'; cond: ExprNode; thenBranch: StmtNode; elseBranch: StmtNode | null }
+  | { kind: 'for'; init: StmtNode; cond: ExprNode; step: StmtNode; body: StmtNode }
   | {
       kind: 'case';
       expr: ExprNode;
@@ -73,11 +82,24 @@ export interface AlwaysBlock {
   body: StmtNode;
 }
 
+/**
+ * A Verilog `function`. Parameters, locals and the return value are ordinary (name-mangled) signals, so calls are
+ * evaluated by loading the arguments into those signals and running the body. Recursion is not supported.
+ */
+export interface VerilogFunction {
+  params: string[];
+  ret: string;
+  body: StmtNode;
+}
+
 export interface CompiledVerilogModule {
   moduleName: string;
   ports: VerilogPortDecl[];
   signals: Map<string, SignalDecl>;
   params: Map<string, number>;
+  functions: Map<string, VerilogFunction>;
+  /** Statements of `initial` blocks: run once when the design is reset / powered up */
+  initialBlocks: StmtNode[];
   assigns: Array<{ target: LValue; expr: ExprNode }>;
   alwaysBlocks: AlwaysBlock[];
   lutCount: number;
@@ -127,7 +149,28 @@ module top(
 endmodule
 `;
 
-export const FPGA_SPI_SLAVE_VERILOG = `// EleclyraFPGA SPI Mode-0 Slave Peripheral
+/** Starter design for the Olimex iCE40HX8K-EVB model: LED1/LED2 follow an 8-bit counter, BUT1 clears it */
+export const OLIMEX_EVB_VERILOG = `// Olimex iCE40HX8K-EVB starter: LEDs count clock edges
+module top(
+  input clk,
+  input rst,
+  input but2,
+  output led1,
+  output led2,
+  output [7:0] g1_
+);
+  reg [7:0] count;
+  always @(posedge clk) begin
+    if (rst) count <= 8'd0;
+    else count <= count + 8'd1;
+  end
+  assign led1 = count[0] ^ but2;
+  assign led2 = count[1];
+  assign g1_ = count;
+endmodule
+`;
+
+export const FPGA_SPI_SLAVE_VERILOG =`// EleclyraFPGA SPI Mode-0 Slave Peripheral
 // Auto-maps sck->CLK, cs_n->RST, mosi->SW0, miso->BLINK, count[3:0]->Q0..Q3, seg[6:0]->S0..S6
 module spi_peripheral(
   input wire sck,
@@ -270,7 +313,7 @@ class VerilogSyntaxError extends Error {
   }
 }
 
-const MULTI_SYMS = ['===', '!==', '<=', '>=', '==', '!=', '&&', '||', '<<', '>>', '~&', '~|', '~^'];
+const MULTI_SYMS = ['===', '!==', '<=', '>=', '==', '!=', '&&', '||', '<<', '>>', '~&', '~|', '~^', '+:', '-:'];
 
 function tokenizeVerilog(src: string): Token[] {
   const tokens: Token[] = [];
@@ -321,6 +364,32 @@ function tokenizeVerilog(src: string): Token[] {
       continue;
     }
 
+    // "B" / "\n" / "OK": a string literal is the number made of its ASCII bytes, first character in the top byte
+    if (ch === '"') {
+      advance();
+      const bytes: number[] = [];
+      while (i < src.length && src[i] !== '"' && src[i] !== '\n') {
+        let c = src[i]!;
+        advance();
+        if (c === '\\' && i < src.length) {
+          const e = src[i]!;
+          advance();
+          const map: Record<string, string> = { n: '\n', t: '\t', r: '\r', '0': '\0', '\\': '\\', '"': '"' };
+          if (!(e in map)) throw new VerilogSyntaxError(tokLine, tokCol, `Unknown escape '\\${e}' in string`);
+          c = map[e]!;
+        }
+        bytes.push(c.charCodeAt(0) & 0xff);
+      }
+      if (src[i] !== '"') throw new VerilogSyntaxError(tokLine, tokCol, 'Unterminated string literal');
+      advance();
+      if (bytes.length === 0 || bytes.length * 8 > MAX_VECTOR_BITS) {
+        throw new VerilogSyntaxError(tokLine, tokCol, `A string literal must be 1 to ${Math.floor(MAX_VECTOR_BITS / 8)} characters`);
+      }
+      const hex = bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+      tokens.push({ kind: 'num', text: `${bytes.length * 8}'h${hex}`, line: tokLine, col: tokCol });
+      continue;
+    }
+
     if (/[a-zA-Z_$]/.test(ch)) {
       let text = '';
       while (i < src.length && /[a-zA-Z0-9_$]/.test(src[i]!)) {
@@ -364,16 +433,18 @@ function parseVerilogNumber(text: string): { value: number; width: number; zMask
   const baseChar = (rest[0] ?? 'd').toLowerCase();
   const digits = rest.slice(1);
 
-  let zMask = 0;
-  let val = 0;
-  const mask = width >= 31 ? 0x7fffffff : (1 << width) - 1;
+  // BigInt so literals up to MAX_VECTOR_BITS wide (and unsized ones) are exact
+  const w = Math.min(width, 64);
+  const mask = (1n << BigInt(w)) - 1n;
+  let zMask = 0n;
+  let val = 0n;
 
   if (baseChar === 'b') {
     for (const ch of digits) {
-      val <<= 1;
-      zMask <<= 1;
-      if (ch === '1') val |= 1;
-      else if (ch === 'z' || ch === 'Z') zMask |= 1;
+      val <<= 1n;
+      zMask <<= 1n;
+      if (ch === '1') val |= 1n;
+      else if (ch === 'z' || ch === 'Z') zMask |= 1n;
     }
     // Verilog repeats MSB if Z and literal shorter than width, handle single-bit 'bz cleanly
     if (digits.length === 1 && (digits[0] === 'z' || digits[0] === 'Z')) {
@@ -381,22 +452,23 @@ function parseVerilogNumber(text: string): { value: number; width: number; zMask
     }
   } else if (baseChar === 'h') {
     for (const ch of digits) {
-      val <<= 4;
-      zMask <<= 4;
+      val <<= 4n;
+      zMask <<= 4n;
       if (ch === 'z' || ch === 'Z') {
-        zMask |= 0xf;
+        zMask |= 0xfn;
       } else if (ch !== 'x' && ch !== 'X') {
-        val |= Number.parseInt(ch, 16) || 0;
+        val |= BigInt(Number.parseInt(ch, 16) || 0);
       }
     }
   } else {
     const cleanDigits = digits.replace(/[xzXZ]/g, '0');
     const radix = baseChar === 'o' ? 8 : 10;
     const parsed = cleanDigits.length > 0 ? Number.parseInt(cleanDigits, radix) : 0;
-    val = Number.isNaN(parsed) ? 0 : parsed;
+    val = Number.isNaN(parsed) ? 0n : BigInt(Math.trunc(parsed));
   }
 
-  return { value: val & mask, width, zMask: zMask & mask };
+  // Number() is exact below 2^53; wider literals are limited by MAX_VECTOR_BITS anyway
+  return { value: Number(val & mask), width, zMask: Number(zMask & mask) };
 }
 
 function countExprOps(expr: ExprNode): number {
@@ -407,6 +479,10 @@ function countExprOps(expr: ExprNode): number {
       return 0;
     case 'index':
       return 1 + countExprOps(expr.index);
+    case 'pslice':
+      return 2 + countExprOps(expr.base);
+    case 'call':
+      return 4 + expr.args.reduce((acc, it) => acc + countExprOps(it), 0);
     case 'concat':
       return expr.items.reduce((acc, it) => acc + countExprOps(it), 0);
     case 'unary':
@@ -431,6 +507,8 @@ function countStmtOps(stmt: StmtNode): number {
         countStmtOps(stmt.thenBranch) +
         (stmt.elseBranch ? countStmtOps(stmt.elseBranch) : 0)
       );
+    case 'for':
+      return 2 + countExprOps(stmt.cond) + countStmtOps(stmt.body);
     case 'case':
       return (
         stmt.arms.length * 2 +
@@ -441,15 +519,117 @@ function countStmtOps(stmt: StmtNode): number {
   }
 }
 
+/** Shared by a top module and every module instantiated below it (bounds the size of the flattened design) */
+interface ElaborationContext {
+  modules: Map<string, Token[]>;
+  depth: number;
+  instances: { count: number };
+}
+const MAX_INSTANCES = 128;
+const MAX_INSTANCE_DEPTH = 8;
+const MAX_MEMORY_WORDS = 4096;
+
+type NameMap = (name: string) => string;
+
+function renameLValue(lv: LValue, f: NameMap, ex: (e: ExprNode) => ExprNode): LValue {
+  return { ...lv, name: f(lv.name), ...(lv.index ? { index: ex(lv.index) } : {}) };
+}
+
+function renameExpr(e: ExprNode, f: NameMap): ExprNode {
+  const r = (x: ExprNode) => renameExpr(x, f);
+  switch (e.kind) {
+    case 'literal':
+      return e;
+    case 'ident':
+      return { kind: 'ident', name: f(e.name) };
+    case 'index':
+      return { kind: 'index', name: f(e.name), index: r(e.index) };
+    case 'slice':
+      return { ...e, name: f(e.name) };
+    case 'pslice':
+      return { ...e, name: f(e.name), base: r(e.base) };
+    case 'call':
+      return { kind: 'call', name: f(e.name), args: e.args.map(r) };
+    case 'concat':
+      return { kind: 'concat', items: e.items.map(r) };
+    case 'unary':
+      return { ...e, arg: r(e.arg) };
+    case 'binary':
+      return { ...e, left: r(e.left), right: r(e.right) };
+    case 'ternary':
+      return { kind: 'ternary', cond: r(e.cond), thenExpr: r(e.thenExpr), elseExpr: r(e.elseExpr) };
+  }
+}
+
+function renameStmt(s: StmtNode, f: NameMap): StmtNode {
+  const ex = (x: ExprNode) => renameExpr(x, f);
+  const st = (x: StmtNode) => renameStmt(x, f);
+  switch (s.kind) {
+    case 'block':
+      return { kind: 'block', stmts: s.stmts.map(st) };
+    case 'assign':
+      return { ...s, target: renameLValue(s.target, f, ex), expr: ex(s.expr) };
+    case 'if':
+      return { kind: 'if', cond: ex(s.cond), thenBranch: st(s.thenBranch), elseBranch: s.elseBranch ? st(s.elseBranch) : null };
+    case 'for':
+      return { kind: 'for', init: st(s.init), cond: ex(s.cond), step: st(s.step), body: st(s.body) };
+    case 'case':
+      return {
+        kind: 'case',
+        expr: ex(s.expr),
+        arms: s.arms.map((a) => ({ matches: a.matches.map(ex), body: st(a.body) })),
+        defaultBody: s.defaultBody ? st(s.defaultBody) : null,
+      };
+  }
+}
+
 class VerilogParser {
   private pos = 0;
   private signals = new Map<string, SignalDecl>();
   private params = new Map<string, number>();
+  private functions = new Map<string, VerilogFunction>();
+  private initials: StmtNode[] = [];
   private headerPortOrder: string[] = [];
+  /** Name resolution inside a function body: local name -> mangled signal name */
+  private fnScope: Map<string, string> | null = null;
+  private childLuts = 0;
+  private childFfs = 0;
 
   private tokens: Token[];
-  constructor(tokens: Token[]) {
+  constructor(
+    tokens: Token[],
+    private readonly ctx: ElaborationContext = { modules: new Map(), depth: 0, instances: { count: 0 } },
+    private readonly paramOverrides: Map<string, number> = new Map(),
+  ) {
     this.tokens = tokens;
+  }
+
+  /** Signal or function-local name as stored in the signal table */
+  private resolve(name: string): string {
+    return this.fnScope?.get(name) ?? name;
+  }
+
+  private isConst(e: ExprNode): boolean {
+    switch (e.kind) {
+      case 'literal':
+        return true;
+      case 'unary':
+        return this.isConst(e.arg);
+      case 'binary':
+        return this.isConst(e.left) && this.isConst(e.right);
+      case 'ternary':
+        return this.isConst(e.cond) && this.isConst(e.thenExpr) && this.isConst(e.elseExpr);
+      default:
+        return false;
+    }
+  }
+
+  /** Bounds of a part-select must be constants (literals, parameters and arithmetic on them) */
+  private constValue(e: ExprNode, at: Token): number {
+    if (!this.isConst(e)) {
+      throw new VerilogSyntaxError(at.line, at.col, 'Part-select bounds must be constant expressions');
+    }
+    return this.evalConstExpr(e);
   }
 
   private peek(offset = 0): Token {
@@ -503,14 +683,26 @@ class VerilogParser {
           case '+': return l + r;
           case '-': return l - r;
           case '*': return l * r;
-          case '<<': return l << r;
-          case '>>': return l >> r;
+          case '<<': return l * 2 ** Math.min(r, 52);
+          case '>>': return Math.floor(l / 2 ** Math.min(r, 52));
           case '&': return l & r;
           case '|': return l | r;
           case '^': return l ^ r;
+          case '==':
+          case '===': return l === r ? 1 : 0;
+          case '!=':
+          case '!==': return l !== r ? 1 : 0;
+          case '<': return l < r ? 1 : 0;
+          case '<=': return l <= r ? 1 : 0;
+          case '>': return l > r ? 1 : 0;
+          case '>=': return l >= r ? 1 : 0;
+          case '&&': return l && r ? 1 : 0;
+          case '||': return l || r ? 1 : 0;
           default: return 0;
         }
       }
+      case 'ternary':
+        return this.evalConstExpr(expr.cond) ? this.evalConstExpr(expr.thenExpr) : this.evalConstExpr(expr.elseExpr);
       default:
         return 0;
     }
@@ -525,11 +717,21 @@ class VerilogParser {
     const lsb = this.evalConstExpr(lsbExpr);
     this.expect(']');
     // Untrusted source: per-bit loops run over this range, so `[1e9:0]` would hang the tab.
-    // Signal values are 32-bit here, so 1024 is already far beyond anything simulatable.
     if (!Number.isFinite(msb) || !Number.isFinite(lsb) || Math.abs(msb) > 1024 || Math.abs(lsb) > 1024) {
       throw new Error('Vector range is out of bounds (limit 1024 bits)');
     }
     return { msb: Math.max(msb, lsb), lsb: Math.min(msb, lsb) };
+  }
+
+  /** Vectors are held as JS numbers between steps, so they must fit in 53 bits */
+  private checkWidth(msb: number, lsb: number, at: Token): void {
+    if (msb - lsb + 1 > MAX_VECTOR_BITS) {
+      throw new VerilogSyntaxError(
+        at.line,
+        at.col,
+        `Vectors wider than ${MAX_VECTOR_BITS} bits are not supported here (this one is ${msb - lsb + 1} bits)`,
+      );
+    }
   }
 
   private declareSignal(
@@ -538,6 +740,7 @@ class VerilogParser {
     kind: SignalDecl['kind'],
     msb: number,
     lsb: number,
+    depth?: number,
   ): void {
     const existing = this.signals.get(name);
     if (existing) {
@@ -546,6 +749,7 @@ class VerilogParser {
       existing.msb = msb;
       existing.lsb = lsb;
       existing.width = msb - lsb + 1;
+      if (depth !== undefined) existing.depth = depth;
     } else {
       this.signals.set(name, {
         name,
@@ -554,8 +758,21 @@ class VerilogParser {
         msb,
         lsb,
         width: msb - lsb + 1,
+        ...(depth !== undefined ? { depth } : {}),
       });
     }
+  }
+
+  /** `[0:N-1]` after a memory name; returns the word count */
+  private parseMemoryDepth(): number | undefined {
+    if (this.peek().text !== '[') return undefined;
+    const at = this.peek();
+    const r = this.parseRange();
+    const depth = r.msb - r.lsb + 1;
+    if (depth > MAX_MEMORY_WORDS) {
+      throw new VerilogSyntaxError(at.line, at.col, `Memories are limited to ${MAX_MEMORY_WORDS} words`);
+    }
+    return depth;
   }
 
   parseModule(): CompiledVerilogModule {
@@ -572,7 +789,7 @@ class VerilogParser {
           const pid = this.expectIdent();
           this.expect('=');
           const pExpr = this.parseAddSub();
-          this.params.set(pid.text, this.evalConstExpr(pExpr));
+          this.params.set(pid.text, this.paramOverrides.get(pid.text) ?? this.evalConstExpr(pExpr));
           if (this.match(',')) continue;
           this.expect(')');
           break;
@@ -599,7 +816,9 @@ class VerilogParser {
               curKind = this.next().text as 'reg' | 'wire';
             }
             if (this.peek().text === '[') {
+              const at = this.peek();
               const r = this.parseRange();
+              this.checkWidth(r.msb, r.lsb, at);
               curMsb = r.msb;
               curLsb = r.lsb;
             }
@@ -635,13 +854,16 @@ class VerilogParser {
         let msb = kw === 'integer' ? 31 : 0;
         let lsb = 0;
         if (this.peek().text === '[') {
+          const at = this.peek();
           const r = this.parseRange();
+          this.checkWidth(r.msb, r.lsb, at);
           msb = r.msb;
           lsb = r.lsb;
         }
         while (true) {
           const id = this.expectIdent();
-          this.declareSignal(id.text, dir, kind, msb, lsb);
+          const depth = kw === 'reg' ? this.parseMemoryDepth() : undefined;
+          this.declareSignal(id.text, dir, kind, msb, lsb, depth);
           if (this.match('=')) {
             const initExpr = this.parseExpr();
             if (dir === 'internal' && kind === 'wire') {
@@ -658,10 +880,18 @@ class VerilogParser {
           const id = this.expectIdent();
           this.expect('=');
           const expr = this.parseAddSub();
-          this.params.set(id.text, this.evalConstExpr(expr));
+          const override = kw === 'parameter' ? this.paramOverrides.get(id.text) : undefined;
+          this.params.set(id.text, override ?? this.evalConstExpr(expr));
           if (!this.match(',')) break;
         }
         this.expect(';');
+      } else if (kw === 'initial') {
+        this.next();
+        this.initials.push(this.parseStmt());
+      } else if (kw === 'function') {
+        this.parseFunction();
+      } else if (this.ctx.modules.has(kw) && this.peek(1).kind !== 'eof') {
+        this.parseInstance(assigns, alwaysBlocks);
       } else if (kw === 'assign') {
         this.next();
         const target = this.parseLValue();
@@ -701,8 +931,8 @@ class VerilogParser {
       pushPort(s);
     }
 
-    let lutCount = 0;
-    let ffCount = 0;
+    let lutCount = this.childLuts;
+    let ffCount = this.childFfs;
     for (const a of assigns) {
       lutCount += Math.max(1, countExprOps(a.expr));
     }
@@ -711,7 +941,8 @@ class VerilogParser {
         const assignedRegs = new Set<string>();
         this.collectAssignedTargets(ab.body, assignedRegs);
         for (const r of assignedRegs) {
-          ffCount += this.signals.get(r)?.width ?? 1;
+          const sig = this.signals.get(r);
+          ffCount += (sig?.width ?? 1) * (sig?.depth ?? 1);
         }
       }
       lutCount += countStmtOps(ab.body);
@@ -719,7 +950,7 @@ class VerilogParser {
 
     let netCount = 0;
     for (const s of this.signals.values()) {
-      netCount += s.width;
+      netCount += s.width * (s.depth ?? 1);
     }
 
     return {
@@ -727,6 +958,8 @@ class VerilogParser {
       ports,
       signals: this.signals,
       params: this.params,
+      functions: this.functions,
+      initialBlocks: this.initials,
       assigns,
       alwaysBlocks,
       lutCount,
@@ -734,6 +967,196 @@ class VerilogParser {
       netCount,
       errors: [],
     };
+  }
+
+  /** `function [msb:lsb] name; input ...; begin ... end endfunction` (also the ANSI `name(input ..., input ...)` form) */
+  private parseFunction(): void {
+    this.expect('function');
+    this.match('automatic');
+    let retMsb = 0;
+    let retLsb = 0;
+    if (this.match('integer')) {
+      retMsb = 31;
+    } else if (this.peek().text === '[') {
+      const at = this.peek();
+      const r = this.parseRange();
+      this.checkWidth(r.msb, r.lsb, at);
+      retMsb = r.msb;
+      retLsb = r.lsb;
+    }
+    const fname = this.expectIdent().text;
+    const scope = new Map<string, string>();
+    const ret = `${fname}$ret`;
+    scope.set(fname, ret);
+    this.declareSignal(ret, 'internal', 'wire', retMsb, retLsb);
+    const params: string[] = [];
+    const declareLocal = (id: string, msb: number, lsb: number): string => {
+      const mangled = `${fname}$${id}`;
+      scope.set(id, mangled);
+      this.declareSignal(mangled, 'internal', 'wire', msb, lsb);
+      return mangled;
+    };
+    const readRange = (): { msb: number; lsb: number } => {
+      const at = this.peek();
+      const r = this.parseRange();
+      this.checkWidth(r.msb, r.lsb, at);
+      return r;
+    };
+
+    if (this.match('(') && !this.match(')')) {
+      let msb = 0;
+      let lsb = 0;
+      while (true) {
+        if (this.match('input')) {
+          msb = 0;
+          lsb = 0;
+        }
+        if (this.peek().text === 'reg' || this.peek().text === 'wire') this.next();
+        if (this.match('integer')) {
+          msb = 31;
+          lsb = 0;
+        } else if (this.peek().text === '[') {
+          ({ msb, lsb } = readRange());
+        }
+        params.push(declareLocal(this.expectIdent().text, msb, lsb));
+        if (this.match(',')) continue;
+        this.expect(')');
+        break;
+      }
+    }
+    this.expect(';');
+
+    while (['input', 'reg', 'wire', 'integer'].includes(this.peek().text)) {
+      const kw = this.next().text;
+      let msb = kw === 'integer' ? 31 : 0;
+      let lsb = 0;
+      if (this.peek().text === '[') ({ msb, lsb } = readRange());
+      while (true) {
+        const mangled = declareLocal(this.expectIdent().text, msb, lsb);
+        if (kw === 'input') params.push(mangled);
+        if (!this.match(',')) break;
+      }
+      this.expect(';');
+    }
+
+    this.fnScope = scope;
+    let body: StmtNode;
+    try {
+      body = this.parseStmt();
+    } finally {
+      this.fnScope = null;
+    }
+    this.expect('endfunction');
+    this.functions.set(fname, { params, ret, body });
+  }
+
+  private toLValue(e: ExprNode, at: Token): LValue {
+    if (e.kind === 'ident') return { name: e.name };
+    if (e.kind === 'index') return { name: e.name, index: e.index };
+    if (e.kind === 'slice') return { name: e.name, msb: e.msb, lsb: e.lsb };
+    throw new VerilogSyntaxError(at.line, at.col, 'An output port must be connected to a signal, bit or slice');
+  }
+
+  /**
+   * `child #(.P(v)) u1 (.a(x), .y(z));` — the child module is parsed on its own, then flattened into this one under
+   * the prefix `u1__`. A port wired to a whole signal of the same width simply becomes that signal, so clocks reach the
+   * child's registers in the same step.
+   */
+  private parseInstance(assigns: Array<{ target: LValue; expr: ExprNode }>, alwaysBlocks: AlwaysBlock[]): void {
+    const modTok = this.next();
+    if (this.ctx.depth >= MAX_INSTANCE_DEPTH) {
+      throw new VerilogSyntaxError(modTok.line, modTok.col, `Module instances are nested too deeply (limit ${MAX_INSTANCE_DEPTH})`);
+    }
+    if (++this.ctx.instances.count > MAX_INSTANCES) {
+      throw new VerilogSyntaxError(modTok.line, modTok.col, `Too many module instances (limit ${MAX_INSTANCES})`);
+    }
+    const overrides = new Map<string, number>();
+    if (this.match('#')) {
+      this.expect('(');
+      if (!this.match(')')) {
+        while (true) {
+          if (!this.match('.')) {
+            throw new VerilogSyntaxError(modTok.line, modTok.col, 'Use named parameter overrides: #(.NAME(value))');
+          }
+          const pname = this.expectIdent().text;
+          this.expect('(');
+          overrides.set(pname, this.constValue(this.parseExpr(), modTok));
+          this.expect(')');
+          if (this.match(',')) continue;
+          this.expect(')');
+          break;
+        }
+      }
+    }
+    const instName = this.expectIdent().text;
+    this.expect('(');
+    const named = new Map<string, ExprNode | null>();
+    const positional: ExprNode[] = [];
+    if (!this.match(')')) {
+      while (true) {
+        if (this.match('.')) {
+          const pname = this.expectIdent().text;
+          this.expect('(');
+          named.set(pname, this.peek().text === ')' ? null : this.parseExpr());
+          this.expect(')');
+        } else {
+          positional.push(this.parseExpr());
+        }
+        if (this.match(',')) continue;
+        this.expect(')');
+        break;
+      }
+    }
+    this.expect(';');
+
+    const child = new VerilogParser(
+      this.ctx.modules.get(modTok.text)!,
+      { ...this.ctx, depth: this.ctx.depth + 1 },
+      overrides,
+    ).parseModule();
+    if (child.errors.length > 0) {
+      const e = child.errors[0]!;
+      throw new VerilogSyntaxError(e.line, e.col, e.message);
+    }
+
+    const prefix = `${instName}__`;
+    const alias = new Map<string, string>();
+    const hookups: Array<() => void> = [];
+    child.ports.forEach((port, i) => {
+      const conn = named.size > 0 ? named.get(port.name) : positional[i];
+      if (!conn) return;
+      const parentSig = conn.kind === 'ident' ? this.signals.get(conn.name) : undefined;
+      if (parentSig && parentSig.depth === undefined && parentSig.width === port.width && parentSig.lsb === port.lsb) {
+        alias.set(port.name, (conn as { name: string }).name);
+      } else if (port.direction === 'output') {
+        const target = this.toLValue(conn, modTok);
+        hookups.push(() => assigns.push({ target, expr: { kind: 'ident', name: prefix + port.name } }));
+      } else {
+        hookups.push(() => assigns.push({ target: { name: prefix + port.name }, expr: conn }));
+      }
+    });
+
+    const f: NameMap = (n) => alias.get(n) ?? prefix + n;
+    for (const [name, sig] of child.signals) {
+      if (alias.has(name)) continue;
+      this.signals.set(prefix + name, { ...sig, name: prefix + name, direction: 'internal' });
+    }
+    for (const hook of hookups) hook();
+    const ex = (e: ExprNode) => renameExpr(e, f);
+    for (const a of child.assigns) assigns.push({ target: renameLValue(a.target, f, ex), expr: ex(a.expr) });
+    for (const ab of child.alwaysBlocks) {
+      alwaysBlocks.push({
+        sensitivity: ab.sensitivity,
+        edges: ab.edges.map((e) => ({ edge: e.edge, signal: f(e.signal) })),
+        body: renameStmt(ab.body, f),
+      });
+    }
+    for (const [fname, fn] of child.functions) {
+      this.functions.set(prefix + fname, { params: fn.params.map(f), ret: f(fn.ret), body: renameStmt(fn.body, f) });
+    }
+    for (const stmt of child.initialBlocks) this.initials.push(renameStmt(stmt, f));
+    this.childLuts += child.lutCount;
+    this.childFfs += child.ffCount;
   }
 
   private collectAssignedTargets(stmt: StmtNode, out: Set<string>): void {
@@ -747,6 +1170,9 @@ class VerilogParser {
       case 'if':
         this.collectAssignedTargets(stmt.thenBranch, out);
         if (stmt.elseBranch) this.collectAssignedTargets(stmt.elseBranch, out);
+        break;
+      case 'for':
+        this.collectAssignedTargets(stmt.body, out);
         break;
       case 'case':
         stmt.arms.forEach((a) => this.collectAssignedTargets(a.body, out));
@@ -815,6 +1241,19 @@ class VerilogParser {
       return { kind: 'if', cond, thenBranch, elseBranch };
     }
 
+    if (t.text === 'for') {
+      this.next();
+      this.expect('(');
+      const init = this.parseSimpleAssign();
+      this.expect(';');
+      const cond = this.parseExpr();
+      this.expect(';');
+      const step = this.parseSimpleAssign();
+      this.expect(')');
+      const body = this.parseStmt();
+      return { kind: 'for', init, cond, step, body };
+    }
+
     if (t.text === 'case' || t.text === 'casex' || t.text === 'casez') {
       this.next();
       this.expect('(');
@@ -853,26 +1292,30 @@ class VerilogParser {
     return { kind: 'assign', target, expr, nonBlocking };
   }
 
+  private parseSimpleAssign(): StmtNode {
+    const target = this.parseLValue();
+    this.expect('=');
+    return { kind: 'assign', target, expr: this.parseExpr(), nonBlocking: false };
+  }
+
   private parseLValue(): LValue {
     const id = this.expectIdent();
-    if (!this.signals.has(id.text)) {
+    const name = this.resolve(id.text);
+    if (!this.signals.has(name)) {
       throw new VerilogSyntaxError(id.line, id.col, `Undeclared signal '${id.text}'`);
     }
     if (this.match('[')) {
       const first = this.parseExpr();
-      if (this.match(':') && first.kind === 'literal') {
-        const lsbTok = this.next();
-        if (lsbTok.kind !== 'num') {
-          throw new VerilogSyntaxError(lsbTok.line, lsbTok.col, 'Expected constant bit slice LSB');
-        }
-        const lsb = parseVerilogNumber(lsbTok.text).value;
+      if (this.match(':')) {
+        const msb = this.constValue(first, id);
+        const lsb = this.constValue(this.parseAddSub(), id);
         this.expect(']');
-        return { name: id.text, msb: first.value, lsb };
+        return { name, msb, lsb };
       }
       this.expect(']');
-      return { name: id.text, index: first };
+      return { name, index: first };
     }
-    return { name: id.text };
+    return { name };
   }
 
   private parseExpr(): ExprNode {
@@ -1018,38 +1461,78 @@ class VerilogParser {
     }
 
     if (this.match('{')) {
-      const items: ExprNode[] = [];
-      while (true) {
-        items.push(this.parseExpr());
-        if (!this.match(',')) break;
+      const first = this.parseExpr();
+      // replication: {N{a, b}} repeats the inner concatenation N times (N is a constant or parameter)
+      if (this.peek().text === '{') {
+        const count = this.constValue(first, t);
+        this.next();
+        const inner: ExprNode[] = [];
+        while (true) {
+          inner.push(this.parseExpr());
+          if (!this.match(',')) break;
+        }
+        this.expect('}');
+        this.expect('}');
+        if (!Number.isInteger(count) || count < 0 || count > 64) {
+          throw new VerilogSyntaxError(t.line, t.col, 'A replication count must be a constant from 0 to 64');
+        }
+        if (count === 0) return { kind: 'literal', value: 0, width: 0 };
+        return { kind: 'concat', items: Array.from({ length: count }, () => inner).flat() };
       }
+      const items: ExprNode[] = [first];
+      while (this.match(',')) items.push(this.parseExpr());
       this.expect('}');
       return { kind: 'concat', items };
     }
 
     if (t.kind === 'ident') {
       this.next();
-      if (this.params.has(t.text)) {
+      const local = this.fnScope?.get(t.text);
+      if (local === undefined && this.params.has(t.text)) {
         return { kind: 'literal', value: this.params.get(t.text)!, width: 32 };
       }
-      if (!this.signals.has(t.text)) {
+      if (local === undefined && this.peek().text === '(' && this.functions.has(t.text)) {
+        this.next();
+        const args: ExprNode[] = [];
+        if (!this.match(')')) {
+          while (true) {
+            args.push(this.parseExpr());
+            if (this.match(',')) continue;
+            this.expect(')');
+            break;
+          }
+        }
+        const want = this.functions.get(t.text)!.params.length;
+        if (args.length !== want) {
+          throw new VerilogSyntaxError(t.line, t.col, `Function '${t.text}' takes ${want} argument(s), got ${args.length}`);
+        }
+        return { kind: 'call', name: t.text, args };
+      }
+      const name = local ?? t.text;
+      if (!this.signals.has(name)) {
         throw new VerilogSyntaxError(t.line, t.col, `Undeclared signal '${t.text}'`);
       }
       if (this.match('[')) {
         const first = this.parseExpr();
-        if (this.match(':') && first.kind === 'literal') {
-          const lsbTok = this.next();
-          if (lsbTok.kind !== 'num') {
-            throw new VerilogSyntaxError(lsbTok.line, lsbTok.col, 'Expected bit slice LSB');
-          }
-          const lsb = parseVerilogNumber(lsbTok.text).value;
+        if (this.match(':')) {
+          const msb = this.constValue(first, t);
+          const lsb = this.constValue(this.parseAddSub(), t);
           this.expect(']');
-          return { kind: 'slice', name: t.text, msb: first.value, lsb };
+          return { kind: 'slice', name, msb, lsb };
+        }
+        if (this.peek().text === '+:' || this.peek().text === '-:') {
+          const down = this.next().text === '-:';
+          const width = this.constValue(this.parseAddSub(), t);
+          this.expect(']');
+          if (width < 1 || width > MAX_VECTOR_BITS) {
+            throw new VerilogSyntaxError(t.line, t.col, `Part-select width must be 1 to ${MAX_VECTOR_BITS}`);
+          }
+          return { kind: 'pslice', name, base: first, width, down };
         }
         this.expect(']');
-        return { kind: 'index', name: t.text, index: first };
+        return { kind: 'index', name, index: first };
       }
-      return { kind: 'ident', name: t.text };
+      return { kind: 'ident', name };
     }
 
     throw new VerilogSyntaxError(t.line, t.col, `Unexpected token '${t.text || 'EOF'}'`);
@@ -1059,8 +1542,31 @@ class VerilogParser {
 export function compileVerilog(source: string): CompiledVerilogModule {
   try {
     const tokens = tokenizeVerilog(source);
-    const parser = new VerilogParser(tokens);
-    return parser.parseModule();
+    const eof = tokens[tokens.length - 1]!;
+    // Split the file into modules; the top module is the first one that no other module instantiates.
+    const modules = new Map<string, Token[]>();
+    for (let i = 0; i < tokens.length; i++) {
+      const name = tokens[i + 1];
+      if (tokens[i]!.text !== 'module' || name?.kind !== 'ident') continue;
+      let end = i + 1;
+      while (end < tokens.length && tokens[end]!.text !== 'endmodule') end++;
+      if (!modules.has(name.text)) modules.set(name.text, [...tokens.slice(i, end + 1), eof]);
+      i = end;
+    }
+    if (modules.size === 0) {
+      return new VerilogParser(tokens).parseModule();
+    }
+    const instantiated = new Set<string>();
+    for (const [own, toks] of modules) {
+      toks.forEach((tok, k) => {
+        const next = toks[k + 1];
+        if (tok.kind === 'ident' && tok.text !== own && modules.has(tok.text) && toks[k - 1]?.text !== '.' && (next?.text === '#' || next?.kind === 'ident')) {
+          instantiated.add(tok.text);
+        }
+      });
+    }
+    const top = [...modules.keys()].find((n) => !instantiated.has(n)) ?? [...modules.keys()][0]!;
+    return new VerilogParser(modules.get(top)!, { modules, depth: 0, instances: { count: 0 } }).parseModule();
   } catch (err) {
     const errors: VerilogError[] =
       err instanceof VerilogSyntaxError
@@ -1071,6 +1577,8 @@ export function compileVerilog(source: string): CompiledVerilogModule {
       ports: [],
       signals: new Map(),
       params: new Map(),
+      functions: new Map(),
+      initialBlocks: [],
       assigns: [],
       alwaysBlocks: [],
       lutCount: 0,
@@ -1087,6 +1595,7 @@ export function compileVerilog(source: string): CompiledVerilogModule {
  */
 export class FpgaInstance {
   public compiled: CompiledVerilogModule;
+  /** Signal values between steps (exact up to MAX_VECTOR_BITS). Memory words live under `name[index]`. */
   public state = new Map<string, number>();
   public zState = new Map<string, number>();
   private prevEdgeSignals = new Map<string, number>();
@@ -1100,16 +1609,30 @@ export class FpgaInstance {
     this.state.clear();
     this.zState.clear();
     this.prevEdgeSignals.clear();
-    for (const [name] of this.compiled.signals) {
+    for (const [name, sig] of this.compiled.signals) {
       this.state.set(name, 0);
       this.zState.set(name, 0);
+      for (let i = 0; i < (sig.depth ?? 0); i++) this.state.set(`${name}[${i}]`, 0);
+    }
+    // initial blocks give registers and memories their power-up values
+    if (this.compiled.errors.length === 0) {
+      const nonBlocking: Array<{ target: LValue; val: bigint }> = [];
+      for (const stmt of this.compiled.initialBlocks) this.execStmt(stmt, this.state, this.state, nonBlocking);
+      for (const w of nonBlocking) this.applyWrite(w.target, w.val, this.state, this.state);
     }
   }
 
-  private maskFor(name: string): number {
+  private static maskOf(width: number): bigint {
+    return (1n << BigInt(Math.max(1, Math.min(width, 64)))) - 1n;
+  }
+
+  private maskFor(name: string): bigint {
     const sig = this.compiled.signals.get(name);
-    if (!sig) return 0xffffffff;
-    return sig.width >= 31 ? 0x7fffffff : (1 << sig.width) - 1;
+    return sig ? FpgaInstance.maskOf(sig.width) : FpgaInstance.maskOf(64);
+  }
+
+  private static read(env: Map<string, number>, key: string): bigint {
+    return BigInt(env.get(key) ?? 0);
   }
 
   private widthOf(expr: ExprNode): number {
@@ -1118,14 +1641,43 @@ export class FpgaInstance {
         return expr.width;
       case 'ident':
         return this.compiled.signals.get(expr.name)?.width ?? 32;
-      case 'index':
-        return 1;
+      case 'index': {
+        const sig = this.compiled.signals.get(expr.name);
+        return sig?.depth !== undefined ? sig.width : 1;
+      }
       case 'slice':
         return Math.max(1, expr.msb - expr.lsb + 1);
+      case 'pslice':
+        return expr.width;
+      case 'call': {
+        const fn = this.compiled.functions.get(expr.name);
+        return (fn && this.compiled.signals.get(fn.ret)?.width) || 32;
+      }
       case 'concat':
         return expr.items.reduce((a, it) => a + this.widthOf(it), 0);
-      default:
-        return 32;
+      case 'unary':
+        return expr.op === '~' || expr.op === '-' ? this.widthOf(expr.arg) : 1;
+      case 'binary':
+        switch (expr.op) {
+          case '&&':
+          case '||':
+          case '==':
+          case '!=':
+          case '===':
+          case '!==':
+          case '<':
+          case '<=':
+          case '>':
+          case '>=':
+            return 1;
+          case '<<':
+          case '>>':
+            return this.widthOf(expr.left);
+          default:
+            return Math.max(this.widthOf(expr.left), this.widthOf(expr.right));
+        }
+      case 'ternary':
+        return Math.max(this.widthOf(expr.thenExpr), this.widthOf(expr.elseExpr));
     }
   }
 
@@ -1134,7 +1686,7 @@ export class FpgaInstance {
       case 'literal':
         return expr.zMask ?? 0;
       case 'ternary':
-        return this.evalExpr(expr.cond, env) !== 0
+        return this.evalExpr(expr.cond, env) !== 0n
           ? this.evalZMask(expr.thenExpr, env)
           : this.evalZMask(expr.elseExpr, env);
       case 'ident':
@@ -1144,63 +1696,77 @@ export class FpgaInstance {
     }
   }
 
-  private evalExpr(expr: ExprNode, env: Map<string, number>): number {
+  private evalExpr(expr: ExprNode, env: Map<string, number>): bigint {
     switch (expr.kind) {
       case 'literal':
-        return expr.value;
+        return BigInt(Math.trunc(expr.value));
       case 'ident':
-        return env.get(expr.name) ?? 0;
+        return FpgaInstance.read(env, expr.name);
       case 'index': {
-        const val = env.get(expr.name) ?? 0;
-        const idx = this.evalExpr(expr.index, env);
-        const lsb = this.compiled.signals.get(expr.name)?.lsb ?? 0;
-        return (val >>> Math.max(0, idx - lsb)) & 1;
+        const sig = this.compiled.signals.get(expr.name);
+        const idx = Number(this.evalExpr(expr.index, env));
+        if (sig?.depth !== undefined) {
+          return idx >= 0 && idx < sig.depth ? FpgaInstance.read(env, `${expr.name}[${idx}]`) : 0n;
+        }
+        const shift = Math.max(0, idx - (sig?.lsb ?? 0));
+        return shift > 63 ? 0n : (FpgaInstance.read(env, expr.name) >> BigInt(shift)) & 1n;
       }
       case 'slice': {
-        const val = env.get(expr.name) ?? 0;
-        const sigLsb = this.compiled.signals.get(expr.name)?.lsb ?? 0;
-        const shift = Math.max(0, expr.lsb - sigLsb);
-        const w = Math.max(1, expr.msb - expr.lsb + 1);
-        const mask = w >= 31 ? 0x7fffffff : (1 << w) - 1;
-        return (val >>> shift) & mask;
+        const val = FpgaInstance.read(env, expr.name);
+        const shift = Math.max(0, expr.lsb - (this.compiled.signals.get(expr.name)?.lsb ?? 0));
+        return (val >> BigInt(Math.min(shift, 64))) & FpgaInstance.maskOf(expr.msb - expr.lsb + 1);
+      }
+      case 'pslice': {
+        const base = Number(this.evalExpr(expr.base, env));
+        const low = (expr.down ? base - expr.width + 1 : base) - (this.compiled.signals.get(expr.name)?.lsb ?? 0);
+        if (low < 0 || low > 63) return 0n;
+        return (FpgaInstance.read(env, expr.name) >> BigInt(low)) & FpgaInstance.maskOf(expr.width);
+      }
+      case 'call': {
+        const fn = this.compiled.functions.get(expr.name);
+        if (!fn) return 0n;
+        // Arguments are read first, then loaded into the function's own (mangled) signals
+        const args = expr.args.map((a) => this.evalExpr(a, env));
+        fn.params.forEach((p, i) => env.set(p, Number((args[i] ?? 0n) & this.maskFor(p))));
+        env.set(fn.ret, 0);
+        this.execStmt(fn.body, env, env, []);
+        return FpgaInstance.read(env, fn.ret);
       }
       case 'concat': {
-        let acc = 0;
+        let acc = 0n;
         for (const item of expr.items) {
-          const w = Math.min(30, this.widthOf(item));
-          const mask = (1 << w) - 1;
-          acc = (acc << w) | (this.evalExpr(item, env) & mask);
+          const w = Math.min(64, this.widthOf(item));
+          acc = (acc << BigInt(w)) | (this.evalExpr(item, env) & FpgaInstance.maskOf(w));
         }
-        return acc >>> 0;
+        return BigInt.asUintN(64, acc);
       }
       case 'unary': {
         const v = this.evalExpr(expr.arg, env);
-        const w = Math.min(31, this.widthOf(expr.arg));
-        const mask = w >= 31 ? 0x7fffffff : (1 << w) - 1;
+        const mask = FpgaInstance.maskOf(this.widthOf(expr.arg));
         switch (expr.op) {
           case '~':
             return ~v & mask;
           case '!':
-            return v === 0 ? 1 : 0;
+            return v === 0n ? 1n : 0n;
           case '-':
-            return -v;
+            return BigInt.asUintN(64, -v);
           case '&':
-            return (v & mask) === mask ? 1 : 0;
+            return (v & mask) === mask ? 1n : 0n;
           case '~&':
-            return (v & mask) === mask ? 0 : 1;
+            return (v & mask) === mask ? 0n : 1n;
           case '|':
-            return (v & mask) !== 0 ? 1 : 0;
+            return (v & mask) !== 0n ? 1n : 0n;
           case '~|':
-            return (v & mask) !== 0 ? 0 : 1;
+            return (v & mask) !== 0n ? 0n : 1n;
           case '^':
           case '~^': {
-            let parity = 0;
+            let parity = 0n;
             let x = v & mask;
             while (x) {
-              parity ^= x & 1;
-              x >>>= 1;
+              parity ^= x & 1n;
+              x >>= 1n;
             }
-            return expr.op === '~^' ? parity ^ 1 : parity;
+            return expr.op === '~^' ? parity ^ 1n : parity;
           }
         }
       }
@@ -1209,43 +1775,43 @@ export class FpgaInstance {
         const r = this.evalExpr(expr.right, env);
         switch (expr.op) {
           case '+':
-            return (l + r) >>> 0;
+            return BigInt.asUintN(64, l + r);
           case '-':
-            return (l - r) >>> 0;
+            return BigInt.asUintN(64, l - r);
           case '*':
-            return Math.imul(l, r) >>> 0;
+            return BigInt.asUintN(64, l * r);
           case '&':
-            return (l & r) >>> 0;
+            return l & r;
           case '|':
-            return (l | r) >>> 0;
+            return l | r;
           case '^':
-            return (l ^ r) >>> 0;
+            return l ^ r;
           case '&&':
-            return l !== 0 && r !== 0 ? 1 : 0;
+            return l !== 0n && r !== 0n ? 1n : 0n;
           case '||':
-            return l !== 0 || r !== 0 ? 1 : 0;
+            return l !== 0n || r !== 0n ? 1n : 0n;
           case '==':
           case '===':
-            return l === r ? 1 : 0;
+            return l === r ? 1n : 0n;
           case '!=':
           case '!==':
-            return l !== r ? 1 : 0;
+            return l !== r ? 1n : 0n;
           case '<':
-            return l < r ? 1 : 0;
+            return l < r ? 1n : 0n;
           case '<=':
-            return l <= r ? 1 : 0;
+            return l <= r ? 1n : 0n;
           case '>':
-            return l > r ? 1 : 0;
+            return l > r ? 1n : 0n;
           case '>=':
-            return l >= r ? 1 : 0;
+            return l >= r ? 1n : 0n;
           case '<<':
-            return (l << r) >>> 0;
+            return r > 63n ? 0n : BigInt.asUintN(64, l << r);
           case '>>':
-            return l >>> r;
+            return r > 63n ? 0n : l >> r;
         }
       }
       case 'ternary':
-        return this.evalExpr(expr.cond, env) !== 0
+        return this.evalExpr(expr.cond, env) !== 0n
           ? this.evalExpr(expr.thenExpr, env)
           : this.evalExpr(expr.elseExpr, env);
     }
@@ -1253,29 +1819,36 @@ export class FpgaInstance {
 
   private applyWrite(
     target: LValue,
-    val: number,
+    val: bigint,
     readEnv: Map<string, number>,
     writeEnv: Map<string, number>,
     zMask = 0,
   ): void {
+    const sig = this.compiled.signals.get(target.name);
     const mask = this.maskFor(target.name);
     if (target.index !== undefined) {
-      const bit = this.evalExpr(target.index, readEnv) - (this.compiled.signals.get(target.name)?.lsb ?? 0);
-      const curr = writeEnv.get(target.name) ?? 0;
-      const next = (val & 1) !== 0 ? curr | (1 << bit) : curr & ~(1 << bit);
-      writeEnv.set(target.name, next & mask);
+      const idx = Number(this.evalExpr(target.index, readEnv));
+      if (sig?.depth !== undefined) {
+        if (idx >= 0 && idx < sig.depth) writeEnv.set(`${target.name}[${idx}]`, Number(val & mask));
+        return;
+      }
+      const bit = idx - (sig?.lsb ?? 0);
+      if (bit < 0 || bit > 63) return;
+      const curr = FpgaInstance.read(writeEnv, target.name);
+      const next = (val & 1n) !== 0n ? curr | (1n << BigInt(bit)) : curr & ~(1n << BigInt(bit));
+      writeEnv.set(target.name, Number(next & mask));
     } else if (target.msb !== undefined && target.lsb !== undefined) {
-      const sigLsb = this.compiled.signals.get(target.name)?.lsb ?? 0;
-      const shift = Math.max(0, target.lsb - sigLsb);
+      const shift = Math.max(0, target.lsb - (sig?.lsb ?? 0));
+      if (shift > 63) return;
       const w = Math.max(1, target.msb - target.lsb + 1);
-      const sliceMask = ((1 << w) - 1) << shift;
-      const curr = writeEnv.get(target.name) ?? 0;
-      const next = (curr & ~sliceMask) | ((val << shift) & sliceMask);
-      writeEnv.set(target.name, next & mask);
+      const sliceMask = FpgaInstance.maskOf(w) << BigInt(shift);
+      const curr = FpgaInstance.read(writeEnv, target.name);
+      const next = (curr & ~sliceMask) | ((val << BigInt(shift)) & sliceMask);
+      writeEnv.set(target.name, Number(next & mask));
     } else {
-      writeEnv.set(target.name, val & mask);
+      writeEnv.set(target.name, Number(val & mask));
       if (writeEnv === this.state) {
-        this.zState.set(target.name, zMask & mask);
+        this.zState.set(target.name, Number(BigInt(zMask) & mask));
       }
     }
   }
@@ -1284,7 +1857,7 @@ export class FpgaInstance {
     stmt: StmtNode,
     readEnv: Map<string, number>,
     blockingEnv: Map<string, number>,
-    nonBlockingWrites: Array<{ target: LValue; val: number }>,
+    nonBlockingWrites: Array<{ target: LValue; val: bigint }>,
   ): void {
     switch (stmt.kind) {
       case 'block':
@@ -1302,10 +1875,19 @@ export class FpgaInstance {
         break;
       }
       case 'if': {
-        if (this.evalExpr(stmt.cond, blockingEnv) !== 0) {
+        if (this.evalExpr(stmt.cond, blockingEnv) !== 0n) {
           this.execStmt(stmt.thenBranch, readEnv, blockingEnv, nonBlockingWrites);
         } else if (stmt.elseBranch) {
           this.execStmt(stmt.elseBranch, readEnv, blockingEnv, nonBlockingWrites);
+        }
+        break;
+      }
+      case 'for': {
+        this.execStmt(stmt.init, readEnv, blockingEnv, nonBlockingWrites);
+        // bounded: a loop that never ends must not hang the simulation
+        for (let guard = 0; guard < 1024 && this.evalExpr(stmt.cond, blockingEnv) !== 0n; guard++) {
+          this.execStmt(stmt.body, readEnv, blockingEnv, nonBlockingWrites);
+          this.execStmt(stmt.step, readEnv, blockingEnv, nonBlockingWrites);
         }
         break;
       }
@@ -1343,29 +1925,29 @@ export class FpgaInstance {
     // Apply external input and high-Z inout signals
     for (const [name, decl] of this.compiled.signals) {
       if (decl.direction === 'input' || decl.direction === 'inout') {
-        const prevZ = this.zState.get(name) ?? 0;
+        const prevZ = BigInt(this.zState.get(name) ?? 0);
         if (decl.width === 1) {
           const lv = inputs[name] ?? inputs[`${name}[${decl.lsb}]`];
-          if (lv !== undefined && (decl.direction === 'input' || ((prevZ & 1) === 1))) {
+          if (lv !== undefined && (decl.direction === 'input' || (prevZ & 1n) === 1n)) {
             this.state.set(name, lv === '1' ? 1 : 0);
           }
         } else {
-          let val = this.state.get(name) ?? 0;
+          let val = FpgaInstance.read(this.state, name);
           for (let b = decl.lsb; b <= decl.msb; b++) {
-            const bitPos = b - decl.lsb;
+            const bitPos = BigInt(b - decl.lsb);
             const lv = inputs[`${name}${b}`] ?? inputs[`${name}[${b}]`];
-            if (lv !== undefined && (decl.direction === 'input' || (((prevZ >>> bitPos) & 1) === 1))) {
-              if (lv === '1') val |= 1 << bitPos;
-              else val &= ~(1 << bitPos);
+            if (lv !== undefined && (decl.direction === 'input' || ((prevZ >> bitPos) & 1n) === 1n)) {
+              if (lv === '1') val |= 1n << bitPos;
+              else val &= ~(1n << bitPos);
             }
           }
-          this.state.set(name, val);
+          this.state.set(name, Number(val));
         }
       }
     }
 
     // Evaluate sequential always @(posedge/negedge ...) blocks if an edge occurred
-    const nextRegWrites: Array<{ target: LValue; val: number }> = [];
+    const nextRegWrites: Array<{ target: LValue; val: bigint }> = [];
     for (const ab of this.compiled.alwaysBlocks) {
       if (ab.sensitivity !== 'edge') continue;
       let triggered = false;
@@ -1402,15 +1984,20 @@ export class FpgaInstance {
         const prevZ = this.zState.get(a.target.name) ?? 0;
         const val = this.evalExpr(a.expr, this.state);
         const zMask = this.evalZMask(a.expr, this.state);
+        const memBefore = a.target.index !== undefined ? this.snapshotMemory(a.target.name) : null;
         this.applyWrite(a.target, val, this.state, this.state, zMask);
-        if ((this.state.get(a.target.name) ?? 0) !== prev || (this.zState.get(a.target.name) ?? 0) !== prevZ) {
+        if (
+          (this.state.get(a.target.name) ?? 0) !== prev ||
+          (this.zState.get(a.target.name) ?? 0) !== prevZ ||
+          (memBefore !== null && memBefore !== this.snapshotMemory(a.target.name))
+        ) {
           changed = true;
         }
       }
       for (const ab of this.compiled.alwaysBlocks) {
         if (ab.sensitivity !== 'comb') continue;
         const blockingEnv = new Map(this.state);
-        const nb: Array<{ target: LValue; val: number }> = [];
+        const nb: Array<{ target: LValue; val: bigint }> = [];
         this.execStmt(ab.body, this.state, blockingEnv, nb);
         for (const w of nb) {
           this.applyWrite(w.target, w.val, blockingEnv, blockingEnv);
@@ -1429,23 +2016,32 @@ export class FpgaInstance {
     const outPins: Record<string, LogicValue> = {};
     for (const [name, decl] of this.compiled.signals) {
       if (decl.direction !== 'output' && decl.direction !== 'inout') continue;
-      const val = this.state.get(name) ?? 0;
-      const zMask = this.zState.get(name) ?? 0;
+      const val = FpgaInstance.read(this.state, name);
+      const zMask = BigInt(this.zState.get(name) ?? 0);
       if (decl.width === 1 && decl.lsb === 0 && decl.msb === 0) {
-        const bitVal: LogicValue = (zMask & 1) === 1 ? 'Z' : (val & 1) === 1 ? '1' : '0';
+        const bitVal: LogicValue = (zMask & 1n) === 1n ? 'Z' : (val & 1n) === 1n ? '1' : '0';
         outPins[name] = bitVal;
         outPins[`${name}[0]`] = bitVal;
       } else {
         for (let b = decl.lsb; b <= decl.msb; b++) {
-          const offset = b - decl.lsb;
-          const isZ = ((zMask >>> offset) & 1) === 1;
-          const bit = (val >>> offset) & 1;
-          const bitVal: LogicValue = isZ ? 'Z' : bit === 1 ? '1' : '0';
+          const offset = BigInt(b - decl.lsb);
+          const isZ = ((zMask >> offset) & 1n) === 1n;
+          const bit = (val >> offset) & 1n;
+          const bitVal: LogicValue = isZ ? 'Z' : bit === 1n ? '1' : '0';
           outPins[`${name}${b}`] = bitVal;
           outPins[`${name}[${b}]`] = bitVal;
         }
       }
     }
     return outPins;
+  }
+
+  /** Cheap change detector for a continuously assigned memory word */
+  private snapshotMemory(name: string): string {
+    const depth = this.compiled.signals.get(name)?.depth;
+    if (depth === undefined) return '';
+    let s = '';
+    for (let i = 0; i < depth; i++) s += `${this.state.get(`${name}[${i}]`) ?? 0},`;
+    return s;
   }
 }

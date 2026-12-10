@@ -28,6 +28,18 @@ const BOARDS: Record<string, BoardPinout> = {
     macros: { LED_BUILTIN: 2 },
     aliases: { 32: 6, 33: 7, 34: 8, 35: 11, 36: 9, 39: 10 },
   },
+  /**
+   * Bare ESP32-WROOM-32 module in datasheet pin order (pins 1-24 down the left, then 38 down to 25 on the right, then the
+   * ground pad). There is no regulator: 3V3 (pin 2) is a supply INPUT and must be fed 3.0-3.6 V. IO6-IO11 are wired to the
+   * module's own flash, so they are listed but have no firmware function.
+   */
+  esp32_wroom32: {
+    arch: 'esp32',
+    left: 'gnd|GND vdd|3V3 rst|EN io36|SENSOR_VP/IO36|9|1 io39|SENSOR_VN/IO39|10|2 io34|IO34|8|0 io35|IO35|11|3 io32|IO32|6 io33|IO33|7 io25|IO25|25 io26|IO26|26 io27|IO27|27 io14|IO14|14 io12|IO12|12 gnd2|GND io13|IO13|13 io9|SD2/IO9 io10|SD3/IO10 io11|CMD/IO11 io6|CLK/IO6 io7|SD0/IO7 io8|SD1/IO8 io15|IO15|15 io2|IO2/LED|2',
+    right: 'gnd3|GND io23|IO23/MOSI|23 io22|IO22/SCL|22 tx0|TXD0/IO1|1 rx0|RXD0/IO3|3 io21|IO21/SDA|21 nc|NC io19|IO19/MISO|19 io18|IO18/SCK|18 io5|IO5/CS|5 io17|IO17|17 io16|IO16|16 io4|IO4|4 io0|IO0/BOOT gnd4|GND-PAD',
+    macros: { LED_BUILTIN: 2 },
+    aliases: { 32: 6, 33: 7, 34: 8, 35: 11, 36: 9, 39: 10 },
+  },
   esp32_s3: {
     arch: 'esp32_s3',
     left: '3v3|3V3 3v32|3V3 rst|RST io4|IO4|4|4 io5|IO5|5|5 io6|IO6|6 io7|IO7|7 io15|IO15|15 io16|IO16|16 io17|IO17|17 io18|IO18|18 io8|IO8/SDA|8|0 io3|IO3|3|3 io46|IO46 io9|IO9/SCL|9 io10|IO10|10 io11|IO11|11 io12|IO12|12 io13|IO13|13 io14|IO14|14 5v|5V gnd|GND',
@@ -145,6 +157,8 @@ const parse = (row: string): ParsedPin[] =>
 const toSpec = (p: ParsedPin): PinSpec => {
   if (/^(3v3|5v)\d*$/.test(p.id)) return [p.id, p.label, 'power', 'out'];
   if (/^gnd\d*$/.test(p.id)) return [p.id, p.label, 'power', 'bidir'];
+  // bare modules take their supply on `vdd` instead of making their own rails
+  if (p.id === 'vdd') return [p.id, p.label, 'power', 'in'];
   // pins without a firmware function are plain analog terminals (wireable, never driven by the digital engine)
   return [p.id, p.label, p.bit === undefined ? 'analog' : 'mixed', 'bidir'];
 };

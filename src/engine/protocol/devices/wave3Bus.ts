@@ -27,7 +27,6 @@ export class SpiMemoryDevice extends ProtocolDeviceBase implements SpiHandler {
   private wel = false;
   private busyUntil = 0;
   private statusBits = 0;
-  private preloaded = false;
   private asleep = false;
   // frame state
   private cmd = -1;
@@ -60,19 +59,84 @@ export class SpiMemoryDevice extends ProtocolDeviceBase implements SpiHandler {
     this.wel = false;
     this.busyUntil = 0;
     this.asleep = false;
-    if (!this.preloaded && this.spec.kind !== 'sram') {
-      this.preloaded = true;
-      const text = String(ctx.props.preloadText ?? '');
-      for (let i = 0; i < text.length && i < this.spec.size; i++) this.poke(i, text.charCodeAt(i) & 0xff);
+    this.applyPreload(ctx);
+  }
+
+  /** Preload settings the stored contents were built from; a change in the inspector rebuilds the contents */
+  private preloadSig: string | null = null;
+
+  private applyPreload(ctx: ProtocolContext): void {
+    if (this.spec.kind === 'sram') return;
+    const sig = [ctx.props.preloadAddress, ctx.props.preloadHex, ctx.props.preloadText].map((v) => String(v ?? '')).join('\u0000');
+    if (sig === this.preloadSig) return;
+    // First power-up with nothing to load leaves the (possibly firmware-written) contents alone
+    const firstTime = this.preloadSig === null;
+    this.preloadSig = sig;
+    if (firstTime && sig === ['0', '', ''].join('\u0000')) return;
+    if (!firstTime) this.sectors.clear();
+    // Hex address (with or without 0x), then raw bytes from `preloadHex` and ASCII text from `preloadText`.
+    const rawAddr = String(ctx.props.preloadAddress ?? '0').trim().replace(/^0x/i, '');
+    const parsed = /^[0-9a-f]+$/i.test(rawAddr) ? parseInt(rawAddr, 16) : 0;
+    let at = Number.isFinite(parsed) ? parsed % this.spec.size : 0;
+    const bytes: number[] = [];
+    for (const tok of String(ctx.props.preloadHex ?? '').split(/[\s,]+/)) {
+      if (/^(0x)?[0-9a-f]{1,2}$/i.test(tok)) bytes.push(parseInt(tok.replace(/^0x/i, ''), 16));
+    }
+    for (const ch of String(ctx.props.preloadText ?? '')) bytes.push(ch.charCodeAt(0) & 0xff);
+    for (const b of bytes) {
+      this.poke(at, b);
+      at = (at + 1) % this.spec.size;
     }
   }
   protected override powerOff(): void {
     this.target.reset();
     if (this.spec.kind === 'sram') this.sectors.clear();
   }
+
+  /** Clock edges seen by the SPI engine; frozen while /HOLD pauses the device. */
+  private effSck = false;
+  private resync = false;
+
   protected run(ctx: ProtocolContext): Record<string, LogicValue> {
-    const so = this.target.step(ctx.high('cs'), ctx.high('sck'), ctx.high('si'));
-    return { so: so === null ? 'Z' : so ? '1' : '0' };
+    this.applyPreload(ctx);
+    this.wpLow = !ctx.high('wp');
+    const sck = ctx.high('sck');
+    const held = !ctx.high('hold') && !ctx.high('cs');
+    if (held) {
+      this.resync = true;
+    } else if (this.resync) {
+      // after /HOLD is released, ignore clock changes made while paused until the line returns to its old level
+      if (sck === this.effSck) this.resync = false;
+    } else {
+      this.effSck = sck;
+    }
+    const so = this.target.step(ctx.high('cs'), this.effSck, ctx.high('si'));
+    return { so: held || so === null ? 'Z' : so ? '1' : '0' };
+  }
+
+  /** The /WP pin reads low (unwired reads high through the pull-up) */
+  private wpLow = false;
+
+  /** First protected byte range [from, to) from the status register block-protect bits, or null when none. */
+  private protectedRange(): [number, number] | null {
+    const { kind, size } = this.spec;
+    const s = this.statusBits;
+    if (kind === 'flash') {
+      const bp = (s >> 2) & 7;
+      if (bp === 0) return null;
+      if (bp === 7) return [0, size];
+      const top = (s & 0x20) === 0; // TB = 0 protects the top of the array
+      const len = (s & 0x40) !== 0 ? 4096 << (Math.min(bp, 4) - 1) : (size / 64) * 2 ** (bp - 1);
+      return top ? [size - len, size] : [0, len];
+    }
+    const bp = (s >> 2) & 3;
+    if (bp === 0) return null;
+    if (bp === 3) return [0, size];
+    return [size - (bp === 1 ? size / 4 : size / 2), size];
+  }
+  private isProtected(a: number): boolean {
+    const r = this.protectedRange();
+    return r !== null && a >= r[0] && a < r[1];
   }
 
   begin(): void {
@@ -121,7 +185,9 @@ export class SpiMemoryDevice extends ProtocolDeviceBase implements SpiHandler {
     this.nBytes++;
     const { addrBytes, page, size, kind } = this.spec;
     if (this.cmd === 0x01 && this.nBytes === 1) {
-      if (this.wel) this.statusBits = b & 0x8c;
+      // hardware write protect: with SRP0 / WPEN set, a low /WP pin locks the status register
+      const locked = kind !== 'sram' && this.wpLow && (this.statusBits & 0x80) !== 0;
+      if (this.wel && !locked) this.statusBits = b & (flash ? 0xfc : 0x8c);
       return;
     }
     if (![0x02, 0x03, 0x0b, 0x20, 0x52, 0xd8, 0x90].includes(this.cmd)) return;
@@ -161,18 +227,25 @@ export class SpiMemoryDevice extends ProtocolDeviceBase implements SpiHandler {
     let wrote = false;
     if (this.cmd === 0x02 && this.pending.length > 0) {
       // NOR flash can only clear bits; EEPROM / FRAM / SRAM overwrite
-      for (const [a, v] of this.pending) this.poke(a, flash ? this.peek(a) & v : v);
+      // bytes inside the block-protected area are silently not written (the command still "completes")
+      for (const [a, v] of this.pending) {
+        if (kind !== 'sram' && this.isProtected(a)) continue;
+        this.poke(a, flash ? this.peek(a) & v : v);
+      }
       seconds = flash ? 0.0007 : kind === 'eeprom' ? 0.005 : 0;
       wrote = true;
     } else if (flash && this.wel && this.nBytes >= addrBytes && [0x20, 0x52, 0xd8].includes(this.cmd)) {
       const span = this.cmd === 0x20 ? 1 : this.cmd === 0x52 ? 8 : 16;
       const first = Math.floor(this.addr / (span * SECTOR)) * span;
-      for (let i = 0; i < span; i++) this.sectors.delete(first + i);
-      seconds = this.cmd === 0x20 ? 0.045 : this.cmd === 0x52 ? 0.12 : 0.15;
+      const blocked = this.isProtected(first * SECTOR) || this.isProtected((first + span) * SECTOR - 1);
+      if (!blocked) for (let i = 0; i < span; i++) this.sectors.delete(first + i);
+      seconds = blocked ? 0 : this.cmd === 0x20 ? 0.045 : this.cmd === 0x52 ? 0.12 : 0.15;
       wrote = true;
     } else if (flash && this.wel && (this.cmd === 0xc7 || this.cmd === 0x60)) {
-      this.sectors.clear();
-      seconds = 2;
+      // chip erase is refused while any block-protect bit is set
+      const blocked = this.protectedRange() !== null;
+      if (!blocked) this.sectors.clear();
+      seconds = blocked ? 0 : 2;
       wrote = true;
     } else if (this.cmd === 0x01 && this.nBytes > 0 && this.wel) {
       seconds = kind === 'fram' ? 0 : 0.005;

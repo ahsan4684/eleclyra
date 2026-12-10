@@ -68,7 +68,8 @@ export class Bench {
         high: (pin) => {
           const line = a.pins[pin];
           if (line) return this.level(line);
-          return a.pinDefaults?.[pin] ?? false;
+          // /HOLD has a weak pull-up on the real parts, so an unwired one reads high
+          return a.pinDefaults?.[pin] ?? pin === 'hold';
         },
         volts: (pin) => a.volts?.[pin] ?? 0,
         supply: a.supply,

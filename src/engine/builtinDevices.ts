@@ -1,4 +1,4 @@
-import { DEFAULT_FPGA_VERILOG } from './fpga/verilog.ts';
+import { DEFAULT_FPGA_VERILOG, OLIMEX_EVB_VERILOG } from './fpga/verilog.ts';
 import { boardPinSpecs } from './boardPinouts.ts';
 import { buildDipPackage, type PinSpec } from './dipPackage.ts';
 import type { ComponentDefinition, PropSchema } from './types.ts';
@@ -318,6 +318,53 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     shortName: 'ESP32',
     description: 'Espressif ESP32 3.3V Dual-Core Wi-Fi/BLE DevKit V1 (30-pin GPIO/ADC/PWM/I2C/SPI/UART).',
     defaultClockHz: 2_000_000,
+  }),
+  mcuBoardDef({
+    id: 'esp32_wroom32',
+    archetype: 'mcu_rv32',
+    mcuArch: 'esp32',
+    name: 'ESP32-WROOM-32 Module',
+    shortName: 'ESP32-WROOM',
+    description:
+      'Bare Espressif ESP32-WROOM-32 module, 38 pins in datasheet order. No regulator, USB bridge or buttons: feed 3.0-3.6 V to the 3V3 pin (pin 2) and ground to GND. Below about 2.7 V it stays in reset; above 3.9 V it is treated as damaged and stays off. IO6-IO11 are the internal flash and are not usable.',
+    defaultClockHz: 2_000_000,
+  }),
+  buildDipPackage({
+    id: 'fpga_olimex_hx8k_evb',
+    archetype: 'fpga',
+    name: 'Olimex iCE40HX8K-EVB (Verilog FPGA board)',
+    shortName: 'HX8K-EVB',
+    category: 'programmable',
+    description:
+      'Lattice iCE40HX8K board model with supply and ground pins, clock, two buttons (BUT1 = rst, BUT2), two LEDs and four 40-pin GPIO headers GPIO1-GPIO4 with every position 1-40 present, named g<header>_<pin> after the header pin number (g1_5 is pin 5 of GPIO1). Positions are not matched to FPGA balls and power positions of the real headers are plain I/O here. The board takes 5 V on VIN, as the real one does. Verilog ports with those names bind directly; any other port is auto-assigned. Supply pins are present but do not gate the logic.',
+    width: 240,
+    leftPins: [
+      ['gnd', 'GND', 'power', 'bidir'],
+      ['vin', '5V IN', 'power', 'in'],
+      ['clk', 'CLK', 'mixed', 'in'],
+      ['rst', 'BUT1', 'mixed', 'in'],
+      ['but2', 'BUT2', 'mixed', 'in'],
+      ['led1', 'LED1', 'mixed', 'out'],
+      ['led2', 'LED2', 'mixed', 'out'],
+      ...[1, 2].flatMap((h) =>
+        Array.from({ length: 40 }, (_, i): PinSpec => [`g${h}_${i + 1}`, `G${h}.${i + 1}`, 'mixed', 'bidir']),
+      ),
+    ],
+    rightPins: [
+      ...[3, 4].flatMap((h) =>
+        Array.from({ length: 40 }, (_, i): PinSpec => [`g${h}_${i + 1}`, `G${h}.${i + 1}`, 'mixed', 'bidir']),
+      ),
+      ['gnd2', 'GND', 'power', 'bidir'],
+    ],
+    defaultProps: {
+      verilog: OLIMEX_EVB_VERILOG,
+      boardProfile: 'ice40_hx8k_evb',
+      bankAVccio: 3.3,
+      bankBVccio: 3.3,
+      vdd: 3.3,
+      swMask: 0,
+      portMapJson: '',
+    },
   }),
   mcuBoardDef({
     id: 'esp32_s3',

@@ -27,6 +27,8 @@ export interface SerializedSimSnapshot {
   nrIterations: number;
   running: boolean;
   speed: number;
+  /** Speed the simulation really ran at; below `speed` when the frame could not hold all the steps */
+  achievedSpeed: number;
   stepsPerSec: number;
   workerLoadPct: number;
   nodeVoltages: ArrayBuffer;

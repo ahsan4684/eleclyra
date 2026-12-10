@@ -1082,7 +1082,11 @@ export function LogicIoPart({ comp, def }: PartProps) {
   });
   const p = pinLocal(def, 0);
   const side = p[0] >= 0 ? 1 : -1;
-  const label = comp.type === 'clock' ? `${Number(comp.props.frequency ?? 2)}Hz` : comp.type === 'logic_in' ? 'BIT' : 'PROBE';
+  const nominalHz = Number(comp.props.frequency ?? 2);
+  const hzText = nominalHz >= 1e6 ? `${nominalHz / 1e6}MHz` : nominalHz >= 1e3 ? `${nominalHz / 1e3}kHz` : `${nominalHz}Hz`;
+  const slow = Number(comp.props.slowdown ?? 1);
+  const label =
+    comp.type === 'clock' ? (slow > 1 ? `${hzText} /${slow}` : hzText) : comp.type === 'logic_in' ? 'BIT' : 'PROBE';
   const tex = useLabelTexture([label], { fg: '#e2e8f0' }, [256, 64]);
   const state = Boolean(comp.props.state);
   return (

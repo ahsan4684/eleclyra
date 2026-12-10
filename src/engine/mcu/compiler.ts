@@ -246,7 +246,22 @@ function parseCharLiteral(text: string): number {
   return inner.charCodeAt(0) & 0xff;
 }
 
-const TYPE_KEYWORDS = new Set(['void', 'int', 'long', 'short', 'char', 'bool', 'uint32_t', 'int32_t', 'uint8_t', 'byte']);
+const TYPE_KEYWORDS = new Set([
+  'void',
+  'int',
+  'long',
+  'short',
+  'char',
+  'bool',
+  'uint32_t',
+  'int32_t',
+  'uint8_t',
+  'int8_t',
+  'uint16_t',
+  'int16_t',
+  'size_t',
+  'byte',
+]);
 
 type Expr =
   | { kind: 'num'; value: number }
@@ -274,7 +289,8 @@ interface GlobalDecl {
   name: string;
   isArray: boolean;
   size: number;
-  initValues: number[];
+  /** Numbers, or the label of a string literal (emitted as that string's address). */
+  initValues: Array<number | string>;
 }
 
 interface FuncDecl {
@@ -334,7 +350,12 @@ class CParser {
     return t === 'const' || t === 'unsigned' || t === 'signed' || t === 'static' || TYPE_KEYWORDS.has(t);
   }
 
-  private parseType(): void {
+  /** Names declared as `char *` (a string) and as arrays of `char *`, so Serial.print can print text. */
+  public charPtrVars = new Set<string>();
+  public charPtrArrays = new Set<string>();
+
+  /** Returns true when the type is a pointer to char (`const char *`). Pointers are plain 32-bit words in the code generator. */
+  private parseType(): boolean {
     while (
       this.peek().text === 'const' ||
       this.peek().text === 'unsigned' ||
@@ -343,12 +364,15 @@ class CParser {
     ) {
       this.next();
     }
+    const isChar = this.peek().text === 'char';
     if (TYPE_KEYWORDS.has(this.peek().text)) {
       this.next();
     }
+    let ptr = false;
     while (this.match('*')) {
-      // pointer marker ignored in untyped 32-bit word codegen
+      ptr = true;
     }
+    return isChar && ptr;
   }
 
   parseProgram(): void {
@@ -357,7 +381,7 @@ class CParser {
         const t = this.peek();
         throw new CompileSyntaxError(t.line, t.col, `Expected declaration, got '${t.text}'`);
       }
-      this.parseType();
+      const topCharPtr = this.parseType();
       const nameTok = this.expectIdent();
 
       if (this.match('(')) {
@@ -370,11 +394,13 @@ class CParser {
               this.expect(')');
               break;
             }
-            this.parseType();
+            const paramCharPtr = this.parseType();
             const pName = this.expectIdent().text;
             if (this.match('[')) {
               if (this.peek().kind === 'num') this.next();
               this.expect(']');
+            } else if (paramCharPtr) {
+              this.charPtrVars.add(pName);
             }
             params.push(pName);
             if (this.match(',')) continue;
@@ -399,10 +425,16 @@ class CParser {
           }
           this.expect(']');
         }
-        const initValues: number[] = [];
+        if (topCharPtr) (isArray ? this.charPtrArrays : this.charPtrVars).add(nameTok.text);
+        const initValues: Array<number | string> = [];
         if (this.match('=')) {
           if (this.match('{')) {
             while (this.peek().kind !== 'eof' && this.peek().text !== '}') {
+              if (this.peek().kind === 'str') {
+                initValues.push(this.internString(this.next().text));
+                if (!this.match(',')) break;
+                continue;
+              }
               const neg = this.match('-');
               const nt = this.next();
               if (nt.kind !== 'num') {
@@ -414,6 +446,8 @@ class CParser {
             }
             this.expect('}');
             if (size < initValues.length) size = initValues.length;
+          } else if (this.peek().kind === 'str') {
+            initValues.push(this.internString(this.next().text));
           } else {
             const neg = this.match('-');
             const nt = this.next();
@@ -517,19 +551,27 @@ class CParser {
     return { kind: 'expr', expr };
   }
 
+  private internString(raw: string): string {
+    const label = `_str_${this.strCounter++}`;
+    this.stringLiterals.push({ label, raw });
+    return label;
+  }
+
   private parseLocalVarDecl(): Stmt {
-    this.parseType();
+    const charPtr = this.parseType();
     const stmts: Stmt[] = [];
     while (true) {
       const nameTok = this.expectIdent();
       let size: number | undefined;
       if (this.match('[')) {
+        if (charPtr) this.charPtrArrays.add(nameTok.text);
         size = 1;
         if (this.peek().kind === 'num') {
           size = Math.max(1, parseIntLiteral(this.next().text));
         }
         this.expect(']');
       }
+      if (charPtr && size === undefined) this.charPtrVars.add(nameTok.text);
       let init: Expr | undefined;
       let initList: Expr[] | undefined;
       if (this.match('=')) {
@@ -686,7 +728,62 @@ class CParser {
     return left;
   }
 
+  /** `(type)` at the cursor? (a parenthesised type name starts a cast; anything else is a normal expression) */
+  private atCast(): boolean {
+    if (this.peek().text !== '(') return false;
+    let i = 1;
+    while (['const', 'unsigned', 'signed', 'volatile'].includes(this.peek(i).text)) i++;
+    if (!TYPE_KEYWORDS.has(this.peek(i).text)) return false;
+    i++;
+    while (this.peek(i).text === '*') i++;
+    return this.peek(i).text === ')';
+  }
+
+  /** Parses `(type)` and applies the conversion for the 32-bit word model: narrow integer types wrap or sign-extend */
+  private parseCastOf(operand: () => Expr): Expr {
+    this.expect('(');
+    const words: string[] = [];
+    let pointer = false;
+    while (this.peek().text !== ')' && this.peek().kind !== 'eof') {
+      const w = this.next().text;
+      if (w === '*') pointer = true;
+      else words.push(w);
+    }
+    this.expect(')');
+    const value = operand();
+    if (pointer) return value;
+    const unsigned = words.includes('unsigned');
+    const base = words.find((w) => TYPE_KEYWORDS.has(w)) ?? 'int';
+    const mask = (bits: number): Expr => ({ kind: 'binary', op: '&', left: value, right: { kind: 'num', value: 2 ** bits - 1 } });
+    const signExtend = (bits: number): Expr => ({
+      kind: 'binary',
+      op: '>>',
+      left: { kind: 'binary', op: '<<', left: value, right: { kind: 'num', value: 32 - bits } },
+      right: { kind: 'num', value: 32 - bits },
+    });
+    switch (base) {
+      case 'uint8_t':
+      case 'byte':
+        return mask(8);
+      case 'char': // plain char is an unsigned byte on ESP32 and RISC-V
+        return mask(8);
+      case 'int8_t':
+        return signExtend(8);
+      case 'uint16_t':
+        return mask(16);
+      case 'int16_t':
+        return signExtend(16);
+      case 'short':
+        return unsigned ? mask(16) : signExtend(16);
+      case 'bool':
+        return { kind: 'binary', op: '!=', left: value, right: { kind: 'num', value: 0 } };
+      default:
+        return value;
+    }
+  }
+
   private parseUnary(): Expr {
+    if (this.atCast()) return this.parseCastOf(() => this.parseUnary());
     const t = this.peek().text;
     if (t === '-' || t === '!' || t === '~' || t === '++' || t === '--' || t === '+') {
       this.next();
@@ -767,6 +864,8 @@ class CodeGenerator {
   private globalMap = new Map<string, GlobalDecl>();
   private funcSet = new Set<string>();
   private loopStack: Array<{ breakLbl: string; contLbl: string }> = [];
+  private charPtrVars = new Set<string>();
+  private charPtrArrays = new Set<string>();
 
   private newLabel(prefix: string): string {
     return `_L_${prefix}_${this.labelCounter++}`;
@@ -777,6 +876,8 @@ class CodeGenerator {
   }
 
   generate(program: CParser): string {
+    this.charPtrVars = program.charPtrVars;
+    this.charPtrArrays = program.charPtrArrays;
     for (const g of program.globals) this.globalMap.set(g.name, g);
     for (const f of program.functions) this.funcSet.add(f.name);
 
@@ -1192,7 +1293,11 @@ class CodeGenerator {
           break;
         }
         if (fn === 'Serial.print' || fn === 'Serial.println') {
-          const isStr = expr.args[0]?.kind === 'str';
+          const a0 = expr.args[0];
+          const isStr =
+            a0?.kind === 'str' ||
+            (a0?.kind === 'var' && this.charPtrVars.has(a0.name)) ||
+            (a0?.kind === 'index' && this.charPtrArrays.has(a0.name));
           this.emit(`  call ${isStr ? '_rt_uart_print_str' : '_rt_uart_print_int'}`);
           if (fn === 'Serial.println') {
             this.emit('  li a0, 10');

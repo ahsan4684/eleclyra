@@ -15,6 +15,7 @@ let stepsThisSecond = 0;
 let lastStepCounter = 0;
 let stepsPerSec = 0;
 let workerLoadPct = 0;
+let deliveredFraction = 1;
 let lastFpsSample = performance.now();
 let timerId: ReturnType<typeof setTimeout> | null = null;
 
@@ -30,6 +31,7 @@ function emitSnapshot(snap: ReturnType<SimulationKernel['getSnapshot']>): void {
     nrIterations: snap.nrIterations,
     running,
     speed,
+    achievedSpeed: running ? speed * deliveredFraction : speed,
     stepsPerSec,
     workerLoadPct,
     nodeVoltages: vCopy.buffer,
@@ -59,7 +61,11 @@ function tick(): void {
   lastWallTime = now;
 
   const targetSimDt = wallDt * speed;
+  const simBefore = kernel.simTime;
   const snap = kernel.advance(targetSimDt, 280, 11);
+  // how much of the requested speed the frame really delivered (1 = all of it), smoothed
+  const delivered = targetSimDt > 0 ? Math.min(1, (kernel.simTime - simBefore) / targetSimDt) : 1;
+  deliveredFraction = deliveredFraction * 0.8 + delivered * 0.2;
 
   const busyMs = performance.now() - now;
   const instLoad = Math.min(100, Math.round((busyMs / 16.667) * 100));

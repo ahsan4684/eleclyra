@@ -373,7 +373,9 @@ for (const [id, n, short, name] of [
 }
 
 // ===================================== BUS DEVICES (SPI / I2C) =====================================
-const preload: PropSchema = { key: 'preloadText', label: 'Preloaded text at 0x0000', kind: 'code' };
+const preloadAddress: PropSchema = { key: 'preloadAddress', label: 'Preload start address (hex, e.g. 7F0000)', kind: 'code' };
+const preloadHex: PropSchema = { key: 'preloadHex', label: 'Preloaded bytes (hex, e.g. DE AD BE EF)', kind: 'code' };
+const preload: PropSchema = { key: 'preloadText', label: 'Preloaded text (ASCII, after the bytes)', kind: 'code' };
 for (const [id, short, name, desc] of [
   ['w25q16', 'W25Q16', 'W25Q16 16 Mbit SPI NOR Flash', '2 MiB'],
   ['w25q32', 'W25Q32', 'W25Q32 32 Mbit SPI NOR Flash', '4 MiB'],
@@ -391,10 +393,11 @@ for (const [id, short, name, desc] of [
     short,
     name,
     desc: `SPI memory (${desc}), mode 0/3: real command set with write-enable latch, status register and busy times.`,
-    l: PWR,
+    // /WP and /HOLD have weak pull-ups, so an unwired part behaves as before. The 23LC SRAM has /HOLD only.
+    l: id.startsWith('sram') ? `${PWR} /hold<^` : `${PWR} /wp<^ /hold<^`,
     r: '/cs< sck< si< so=',
-    props: { vdd: 3.3, preloadText: '' },
-    schemas: [preload],
+    props: { vdd: 3.3, preloadAddress: '0', preloadHex: '', preloadText: '' },
+    schemas: [preloadAddress, preloadHex, preload],
   });
 }
 dev('mcp4921', {

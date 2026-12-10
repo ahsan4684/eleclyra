@@ -1,4 +1,5 @@
 import { getComponentDef } from '../catalog.ts';
+import { clockHz } from '../clockFreq.ts';
 import { expandCustomSubcircuits, type ExpandedCircuit } from '../customIc/expand.ts';
 import { CustomScriptEngine } from '../customIc/scriptEngine.ts';
 import { DigitalEngine } from '../digital/digitalEngine.ts';
@@ -290,6 +291,19 @@ export class SimulationKernel {
     this.refreshMcuTelemetry();
   }
 
+  /**
+   * True for boards that make their own rails. A bare module (it has a `vdd` supply input) needs 2.7-3.9 V between
+   * `vdd` and ground: below that it stays in reset, above it the part is treated as damaged and stays off.
+   */
+  private moduleSupplyOk(comp: PlacedComponent): boolean {
+    const def = getComponentDef(comp, this.doc.customIcs);
+    if (!def.pins.some((p) => p.id === 'vdd')) return true;
+    const nV = this.netlist.pinToNode[`${comp.id}:vdd`];
+    if (nV === undefined || nV <= 0) return false;
+    const vcc = (this.lastNodeVoltages[nV] ?? 0) - (this.lastNodeVoltages[this.netlist.pinToNode[`${comp.id}:gnd`] ?? 0] ?? 0);
+    return vcc >= 2.7 && vcc <= 3.9;
+  }
+
   private refreshMcuTelemetry(): void {
     const map: Record<string, McuTelemetry> = {};
     for (const [id, mcu] of this.mcus) {
@@ -308,7 +322,7 @@ export class SimulationKernel {
         const freq = Math.max(0.5, Number(comp.props.frequency ?? 120));
         dt = Math.min(dt, 1 / (freq * 24));
       } else if (comp.type === 'clock') {
-        const freq = Math.max(0.5, Number(comp.props.frequency ?? 2));
+        const freq = Math.max(0.5, clockHz(comp.props));
         dt = Math.min(dt, 1 / (freq * 16));
       } else if (comp.props.simStepUs !== undefined) {
         dt = Math.min(dt, Math.max(10, Number(comp.props.simStepUs)) * 1e-6);
@@ -351,8 +365,11 @@ export class SimulationKernel {
   advance(totalDtSec: number, maxSubSteps = 240, maxWallMs = 30): KernelSnapshot {
     const startWall = performance.now();
     const subDt = this.chooseSubStep(totalDtSec);
-    const stepsNeeded = Math.max(1, Math.min(maxSubSteps, Math.round(totalDtSec / subDt)));
-    const actualSubDt = totalDtSec / stepsNeeded;
+    const wanted = Math.max(1, Math.round(totalDtSec / subDt));
+    const stepsNeeded = Math.min(maxSubSteps, wanted);
+    // When the frame cannot hold all the steps the requested time needs, simulate less time (the simulation then runs
+    // slower than requested) instead of stretching the step: coarse steps skip fast clocks and give wrong results.
+    const actualSubDt = wanted > maxSubSteps ? subDt : totalDtSec / stepsNeeded;
 
     const probeFrames: ProbeSampleFrame[] = [];
     const logicSamples: LogicSampleEvent[] = [];
@@ -381,6 +398,8 @@ export class SimulationKernel {
         if (isMcuComponentType(comp.type)) {
           const mcu = this.mcus.get(comp.id);
           if (!mcu) continue;
+          // Bare modules (no on-board regulator) run only while their own supply pin is in range
+          if (!this.moduleSupplyOk(comp)) continue;
           mcu.syncInputsFromMna(comp, this.netlist, this.lastNodeVoltages);
           mcu.step(actualSubDt);
           const drv = mcu.getMnaDrivers(comp, this.netlist);

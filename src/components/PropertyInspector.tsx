@@ -162,6 +162,17 @@ export function PropertyInspector() {
                         </select>
                       )}
 
+                      {schema.kind === 'code' && (
+                        <textarea
+                          value={String(val ?? '')}
+                          rows={schema.key.toLowerCase().includes('text') ? 2 : 1}
+                          spellCheck={false}
+                          maxLength={20000}
+                          onChange={(e) => updateComponentProp(selectedComp.id, schema.key, e.target.value)}
+                          className="w-full resize-y rounded border border-slate-700 bg-slate-950/80 px-2 py-1 font-mono text-xs text-cyan-200 outline-none focus:border-cyan-400"
+                        />
+                      )}
+
                       {schema.kind === 'boolean' && (
                         <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
                           <input

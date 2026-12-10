@@ -1,5 +1,6 @@
 export type FpgaBoardProfileId =
   | 'ice40_hx8k'
+  | 'ice40_hx8k_evb'
   | 'ice40_up5k'
   | 'artix7_35t'
   | 'cyclone4_ep4ce6'
@@ -34,6 +35,19 @@ export const FPGA_BOARD_PROFILES: Record<FpgaBoardProfileId, FpgaBoardProfile> =
     defaultBankAVccio: 3.3,
     defaultBankBVccio: 3.3,
     supportedVccio: [1.8, 2.5, 3.3],
+  },
+  ice40_hx8k_evb: {
+    id: 'ice40_hx8k_evb',
+    name: 'Olimex iCE40HX8K-EVB',
+    shortLabel: 'HX8K-EVB',
+    vendor: 'Olimex',
+    partNumber: 'ICE40HX8K-EVB',
+    maxLuts: 7680,
+    maxDffs: 7680,
+    bramKbits: 128,
+    defaultBankAVccio: 3.3,
+    defaultBankBVccio: 3.3,
+    supportedVccio: [3.3],
   },
   ice40_up5k: {
     id: 'ice40_up5k',
@@ -93,7 +107,33 @@ export interface FpgaPhysicalPinSpec {
   pinId: string;
   label: string;
   bank: FpgaBankId;
-  preferredRole: 'clk' | 'rst' | 'in' | 'out';
+  /** `io` pins take either direction (header pins) and are used after the dedicated in / out pins */
+  preferredRole: 'clk' | 'rst' | 'in' | 'out' | 'io';
+}
+
+/**
+ * Pins of the Olimex iCE40HX8K-EVB model: the board's clock, two buttons and two LEDs, then four 40-pin GPIO headers
+ * (GPIO1..GPIO4) modelled with their first 8 positions each. Header pins are named by header position (`g1_1` is
+ * GPIO1 position 1); they are not matched to the FPGA ball numbers.
+ */
+export const OLIMEX_HX8K_EVB_PINS: readonly FpgaPhysicalPinSpec[] = [
+  { pinId: 'clk', label: 'CLK', bank: 'A', preferredRole: 'clk' },
+  { pinId: 'rst', label: 'BUT1', bank: 'A', preferredRole: 'rst' },
+  { pinId: 'but2', label: 'BUT2', bank: 'A', preferredRole: 'in' },
+  { pinId: 'led1', label: 'LED1', bank: 'A', preferredRole: 'out' },
+  { pinId: 'led2', label: 'LED2', bank: 'A', preferredRole: 'out' },
+  ...[1, 2, 3, 4].flatMap((h) =>
+    Array.from({ length: 40 }, (_, i): FpgaPhysicalPinSpec => ({
+      pinId: `g${h}_${i + 1}`,
+      label: `G${h}.${i + 1}`,
+      bank: h <= 2 ? 'A' : 'B',
+      preferredRole: 'io',
+    })),
+  ),
+];
+
+export function fpgaPhysicalPins(profileId: string): readonly FpgaPhysicalPinSpec[] {
+  return profileId === 'ice40_hx8k_evb' ? OLIMEX_HX8K_EVB_PINS : FPGA_PHYSICAL_PINS;
 }
 
 export const FPGA_PHYSICAL_PINS: readonly FpgaPhysicalPinSpec[] = [
@@ -230,6 +270,7 @@ export function resolveFpgaPinBindings(
   props: Record<string, unknown>,
 ): FpgaPinBinding[] {
   const cfg = parseFpgaBoardConfig(props);
+  const PINS = fpgaPhysicalPins(cfg.profile.id);
   const allBits = expandVerilogPorts(ports);
 
   const bitByKey = new Map<string, ExpandedPortBit>();
@@ -249,7 +290,7 @@ export function resolveFpgaPinBindings(
   };
 
   // Pass 1: Explicit user portMapJson overrides
-  for (const pin of FPGA_PHYSICAL_PINS) {
+  for (const pin of PINS) {
     const requested = cfg.userPortMap[pin.pinId];
     if (requested) {
       const hit = bitByKey.get(requested.toLowerCase());
@@ -258,7 +299,7 @@ export function resolveFpgaPinBindings(
   }
 
   // Pass 2: Exact flatName / bitSignal match (preserves Preset 2 100%)
-  for (const pin of FPGA_PHYSICAL_PINS) {
+  for (const pin of PINS) {
     if (assignedByPin.has(pin.pinId)) continue;
     const exact = bitByKey.get(pin.pinId.toLowerCase());
     if (exact) {
@@ -293,19 +334,21 @@ export function resolveFpgaPinBindings(
   const remainingBits = allBits.filter((b) => !usedSignals.has(b.bitSignal));
   for (const bit of remainingBits) {
     if (bit.direction === 'input') {
-      const freeIn = FPGA_PHYSICAL_PINS.find(
+      const freeIn = PINS.find(
         (p) => !assignedByPin.has(p.pinId) && (p.preferredRole === 'in' || p.preferredRole === 'clk' || p.preferredRole === 'rst'),
-      ) ?? FPGA_PHYSICAL_PINS.find((p) => !assignedByPin.has(p.pinId));
+      ) ??
+        PINS.find((p) => !assignedByPin.has(p.pinId) && p.preferredRole === 'io') ?? PINS.find((p) => !assignedByPin.has(p.pinId));
       if (freeIn) claim(freeIn.pinId, bit);
     } else {
       const freeOut =
-        FPGA_PHYSICAL_PINS.find((p) => !assignedByPin.has(p.pinId) && p.preferredRole === 'out') ??
-        FPGA_PHYSICAL_PINS.find((p) => !assignedByPin.has(p.pinId));
+        PINS.find((p) => !assignedByPin.has(p.pinId) && p.preferredRole === 'out') ??
+        PINS.find((p) => !assignedByPin.has(p.pinId) && p.preferredRole === 'io') ??
+        PINS.find((p) => !assignedByPin.has(p.pinId));
       if (freeOut) claim(freeOut.pinId, bit);
     }
   }
 
-  return FPGA_PHYSICAL_PINS.map((pin) => {
+  return PINS.map((pin) => {
     const bound = assignedByPin.get(pin.pinId);
     const vccio = pin.bank === 'A' ? cfg.bankAVccio : cfg.bankBVccio;
     let direction: FpgaPinBinding['direction'] = 'unused';

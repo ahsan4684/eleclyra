@@ -18,7 +18,8 @@ import { SimulationKernel } from '../../src/engine/worker/simKernel.ts';
 describe('second-wave named parts: catalog integrity', () => {
   it('adds a large number of new parts on top of the original 85', () => {
     expect(EXTRA_NAMED_PARTS.length).toBeGreaterThan(300);
-    expect(CURATED_NAMED_PARTS.length).toBe(85 + EXTRA_NAMED_PARTS.length);
+    // 85 originals + the bare ESP32-WROOM-32 module + the Olimex iCE40HX8K-EVB board
+    expect(CURATED_NAMED_PARTS.length).toBe(87 + EXTRA_NAMED_PARTS.length);
   });
 
   it('has globally unique ids and MPNs (no collision with the originals or the famous-MPN list)', () => {
