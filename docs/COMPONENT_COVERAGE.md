@@ -54,6 +54,18 @@ absolute-maximum ratings unless the archetype says so.
 - **Radio and GPS:** NEO-6M sends real NMEA sentences. HC-05, nRF24L01+, SX1278, RC522, SIM800L and 433 MHz modules have correct pins and supply current only: **their radio links are not simulated**.
 - **Boards:** every development board shows its full physical header pinout; ESP-01 added.
 
+## Added in wave 5
+
+- **Verilog (FPGA and custom ICs):** part-selects with parameter bounds (`a[W-2:0]`), `[i +: w]`, memories (`reg [34:0] q [0:7]`, up to 4096 words), `function`s with locals, `for` loops (1024 iterations at most), and module instances with `#(.P(v))` overrides (flattened). Vectors up to 53 bits are exact. Not supported: recursion, `generate`, positional parameter overrides, `initial` blocks.
+- **SPI memories (W25Q, 25LC, FM25, 23LC):** /WP and /HOLD pins (weak pull-ups), block-protect bits that really block program and erase, hardware write-protect of the status register, and a preload at any hex address from hex bytes or text.
+- **ESP32-WROOM-32:** the bare module with its 38 datasheet pins plus ground pad; it has no regulator, so 3V3 (pin 2) is a supply input and it stays off outside 2.7-3.9 V. The DevKit still exists.
+- **Olimex iCE40HX8K-EVB:** 3V3/GND pins, clock, two buttons, two LEDs and four GPIO headers with their first 8 positions each. Header pins are named by position (`g1_1`), not by FPGA ball, and the supply pins do not gate the logic.
+- **Firmware:** `const char *` parameters, locals, globals and string arrays print as text with `Serial.print`.
+- **Auto-router:** tall designs are split into columns automatically; each side of the gap between two columns has its own trunk zone, so nets cannot merge across columns.
+- **More Verilog and C:** replication `{N{x}}` with a parameter count, character and string literals (`"B"`, `"\n"`, up to 6 characters, read as ASCII numbers), and C casts such as `(char)c`, `(uint8_t)x`, `(int8_t)x`.
+- **Olimex iCE40HX8K-EVB:** all 40 positions of GPIO1-GPIO4 (`g1_5` is pin 5 of GPIO1), 5 V input on VIN. Positions are not matched to FPGA balls, and the real headers' power positions are plain I/O here.
+- **Clock part:** the nominal frequency goes up to 100 MHz with a "slow-down" factor N: the clock runs at frequency / N so the simulation can follow it.
+
 ### Board pin limits
 
 - Arduino Mega pins 14-53 and A6-A15 are wireable but not driven (the emulator core is an ATmega328P); Leonardo uses the same core.

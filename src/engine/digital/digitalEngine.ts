@@ -1,4 +1,5 @@
 import { getComponentDef } from '../catalog.ts';
+import { clockHz } from '../clockFreq.ts';
 import { expandVerilogPorts } from '../fpga/boards.ts';
 import { FpgaDevice } from '../fpga/fpgaDevice.ts';
 import { FpgaInstance } from '../fpga/verilog.ts';
@@ -344,7 +345,7 @@ export class DigitalEngine {
     // Schedule clock edge events inside [tStartPs, tEndPs]
     for (const comp of components) {
       if (comp.type === 'clock') {
-        const freq = Math.max(0.1, Number(comp.props.frequency ?? 2));
+        const freq = clockHz(comp.props);
         const halfPeriodPs = Math.max(1000, Math.round(0.5e12 / freq));
         let nextT = this.clockNextTogglePs.get(comp.id);
         let level = this.clockLevel.get(comp.id) ?? false;
@@ -356,6 +357,12 @@ export class DigitalEngine {
           this.pinOutState.set(`${comp.id}:out`, '0');
           if (node > 0) this.queue.push(tStartPs, `net:${node}`, '0');
           nextT = tStartPs + halfPeriodPs;
+        }
+        // A very fast clock over a long step would queue millions of edges: skip all but the last 20000 toggles
+        const overflow = Math.floor((tEndPs - nextT) / halfPeriodPs) - 20000;
+        if (overflow > 0) {
+          nextT += overflow * halfPeriodPs;
+          if (overflow % 2 === 1) level = !level;
         }
         while (nextT <= tEndPs) {
           level = !level;

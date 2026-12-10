@@ -250,6 +250,8 @@ export interface CircuitStoreState {
   stepCount: number;
   stepsPerSec: number;
   workerLoadPct: number;
+  /** Simulation speed actually delivered (≤ `speed`) */
+  achievedSpeed: number;
   converged: boolean;
   nrIterations: number;
   fps: number;
@@ -446,6 +448,7 @@ function applySnapshotToStore(
       stepCount: latest.stepCount,
       stepsPerSec: latest.stepsPerSec,
       workerLoadPct: latest.workerLoadPct,
+      achievedSpeed: latest.achievedSpeed,
       converged: latest.converged,
       nrIterations: latest.nrIterations,
       diagnostics: latest.diagnostics,
@@ -522,6 +525,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     stepCount: 0,
     stepsPerSec: 0,
     workerLoadPct: 0,
+    achievedSpeed: 1,
     converged: true,
     nrIterations: 1,
     fps: 60,

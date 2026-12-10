@@ -36,7 +36,7 @@ import { PartModel } from './PartModel.tsx';
 import { PartActionsContext, type V3 } from './primitives.tsx';
 import { contactShadowTexture, solderGeo, solderHotMat, solderMat, unitPlane, unitSphere } from './materials.ts';
 import { Board, SCENE_BG, StudioLights, boardRect } from './Scenery.tsx';
-import { CurrentBeads, Junctions, WireLayer } from './WireLayer.tsx';
+import { CurrentBeads, getVmax, Junctions, WireLayer } from './WireLayer.tsx';
 
 export interface View3DHandle {
   fitToScreen: () => void;
@@ -783,6 +783,17 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
 // Public component
 // ---------------------------------------------------------------------------------------------
 
+/** Legend end label: the voltage that the colour ramp's red end currently stands for. */
+function MaxRailLabel() {
+  const [vmax, setVmax] = useState(() => getVmax(liveSimRef.current));
+  useEffect(() => {
+    const id = window.setInterval(() => setVmax(getVmax(liveSimRef.current)), 400);
+    return () => window.clearInterval(id);
+  }, []);
+  const text = vmax >= 100 ? vmax.toFixed(0) : vmax >= 10 ? vmax.toFixed(1) : vmax.toFixed(2);
+  return <span title="Wires turn red at the highest voltage in the circuit">{text} V (max rail)</span>;
+}
+
 export const View3D = forwardRef<View3DHandle>(function View3D(_props, ref) {
   const sceneRef = useRef<SceneHandle>(null);
   const tool = useCircuitStore((s) => s.tool);
@@ -848,7 +859,7 @@ export const View3D = forwardRef<View3DHandle>(function View3D(_props, ref) {
       <div className="pointer-events-none absolute bottom-3 left-3 z-20 hidden items-center gap-2 rounded-lg border border-slate-700/60 bg-slate-950/80 px-2.5 py-1.5 text-[10px] text-slate-300 lg:flex">
         <span>0 V</span>
         <div className="h-2 w-28 rounded-full bg-gradient-to-r from-[#3359bf] via-[#1acdd9] via-60% via-[#f2cc33] to-[#f24033]" />
-        <span>max rail</span>
+        <MaxRailLabel />
         <span className="ml-2 text-slate-500">Orbit: drag · Pan: right-drag · Zoom: wheel</span>
       </div>
     </div>

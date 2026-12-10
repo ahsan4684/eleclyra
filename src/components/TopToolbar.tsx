@@ -19,6 +19,7 @@ import {
 import { compileNetlist } from '../engine/netlist.ts';
 import { PRESET_CIRCUITS } from '../engine/presets.ts';
 import { CircuitBoard } from 'lucide-react';
+import { clockHz } from '../engine/clockFreq.ts';
 import { useCircuitStore } from '../store/circuitStore.ts';
 import { useBenchStore } from '../workbench/benchStore.ts';
 import { LIMITS } from '../security/limits.ts';
@@ -50,6 +51,8 @@ export function TopToolbar({
   const activePresetId = useCircuitStore((s) => s.activePresetId);
   const running = useCircuitStore((s) => s.running);
   const speed = useCircuitStore((s) => s.speed);
+  const achievedSpeed = useCircuitStore((s) => s.achievedSpeed);
+  const fastestClockHz = Math.max(0, ...document.components.filter((c) => c.type === 'clock').map((c) => clockHz(c.props)));
   const simTime = useCircuitStore((s) => s.simTime);
   const converged = useCircuitStore((s) => s.converged);
   const setShowDemoLauncher = useCircuitStore((s) => s.setShowDemoLauncher);
@@ -199,6 +202,21 @@ export function TopToolbar({
               </option>
             ))}
           </select>
+          {running && achievedSpeed < speed * 0.85 && (
+            <span
+              role="status"
+              data-testid="speed-warning"
+              title={`Slowed down to keep the FPGA clock and the other fast signals accurate. The simulation cannot keep up at ${speed}×, so it runs at about ${achievedSpeed.toFixed(3)}× and results stay correct. ${
+                fastestClockHz > 5000
+                  ? `A clock runs at ${Math.round(fastestClockHz)} Hz: pick a lower speed, or raise Slow-down on the Clock part.`
+                  : 'Pick a lower speed.'
+              }`}
+              aria-label={`Slowed down to keep the simulation accurate: running at ${achievedSpeed.toFixed(3)} times real time`}
+              className="cursor-help rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
+            >
+              ⚠ {achievedSpeed < 0.1 ? achievedSpeed.toFixed(3) : achievedSpeed.toFixed(2)}× slowed
+            </span>
+          )}
         </div>
 
         <div className="mx-0.5 h-5 w-px bg-slate-700/70" />

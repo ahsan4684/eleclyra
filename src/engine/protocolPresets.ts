@@ -388,7 +388,7 @@ function part(id: string, type: PlacedComponent['type'], label: string, props: P
 }
 
 function buildDoc(name: string, components: PlacedComponent[], nets: NetSpec[], probeList: ProbeChannel[]): CircuitDocument {
-  stackComponents(components);
+  stackComponents(components, 400, 60, 120, undefined, nets.length);
   return { version: 1, name, components, wires: routeNets(components, nets), probes: probeList };
 }
 

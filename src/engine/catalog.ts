@@ -501,9 +501,18 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
     pins: [
       { id: 'out', label: 'CLK', dx: 40, dy: 0, domain: 'mixed', direction: 'out' },
     ],
-    defaultProps: { frequency: 2, vdd: 5.0 },
+    defaultProps: { frequency: 2, slowdown: 1, vdd: 5.0 },
     propSchemas: [
-      { key: 'frequency', label: 'Frequency', kind: 'number', unit: 'Hz', min: 0.25, max: 1000, step: 0.5 },
+      { key: 'frequency', label: 'Frequency (nominal)', kind: 'number', unit: 'Hz', min: 0.25, max: 100_000_000, step: 0.5 },
+      {
+        key: 'slowdown',
+        label: 'Slow-down (runs at frequency ÷ N, N = 1 for real speed)',
+        kind: 'number',
+        unit: '×',
+        min: 1,
+        max: 1_000_000,
+        step: 1,
+      },
       { key: 'vdd', label: 'Logic High', kind: 'number', unit: 'V', min: 1.8, max: 5.0, step: 0.1 },
     ],
   },
@@ -853,6 +862,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
         kind: 'select',
         options: [
           { label: 'Lattice iCE40-HX8K', value: 'ice40_hx8k' },
+          { label: 'Olimex iCE40HX8K-EVB (5V IN, GND, LEDs, buttons, 4 headers)', value: 'ice40_hx8k_evb' },
           { label: 'Lattice iCE40UP5K', value: 'ice40_up5k' },
           { label: 'Xilinx Artix-7 35T (Basys3/Nexys)', value: 'artix7_35t' },
           { label: 'Altera Cyclone IV (EP4CE6)', value: 'cyclone4_ep4ce6' },
@@ -1064,6 +1074,10 @@ export function getComponentDef(
   const devId = typeof comp.props.deviceId === 'string' ? comp.props.deviceId : '';
   if (devId && BUILTIN_DEVICE_DEFS[devId]) {
     return BUILTIN_DEVICE_DEFS[devId]!;
+  }
+  // Choosing the Olimex iCE40HX8K-EVB silicon on any FPGA part gives it that board's pins (supply, buttons, LEDs, headers)
+  if (comp.type === 'fpga' && comp.props.boardProfile === 'ice40_hx8k_evb' && BUILTIN_DEVICE_DEFS.fpga_olimex_hx8k_evb) {
+    return BUILTIN_DEVICE_DEFS.fpga_olimex_hx8k_evb;
   }
   if (comp.type === 'custom_ic') {
     const ic = customIcs?.[String(comp.props.customIcId ?? '')];

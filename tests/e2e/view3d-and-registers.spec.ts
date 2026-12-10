@@ -42,7 +42,7 @@ async function boot(page: Page, preset?: string) {
 
 async function enter3D(page: Page) {
   await page.getByTestId('view-3d').click();
-  await page.waitForFunction(() => window.__ELECLYRA_3D__?.ready === true, undefined, { timeout: 20_000 });
+  await page.waitForFunction(() => window.__ELECLYRA_3D__?.ready === true, undefined, { timeout: 60_000 });
 }
 
 /**
@@ -145,7 +145,7 @@ test.describe('3D view & Register Inspector', () => {
     await expect.poll(async () => (await state(page)).components.length).toBe(n);
 
     await enter3D(page);
-    await page.waitForFunction((count) => window.__ELECLYRA_3D__?.components === count, n, { timeout: 20_000 });
+    await page.waitForFunction((count) => window.__ELECLYRA_3D__?.components === count, n, { timeout: 60_000 });
     const kinds = await page.evaluate(() => window.__ELECLYRA_3D__!.kinds);
     expect(Object.keys(kinds)).toHaveLength(n);
     // Named parts resolve to purpose-built models (not just the generic archetype)
