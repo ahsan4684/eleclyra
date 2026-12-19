@@ -21,7 +21,7 @@ expansion and Verilog vector widths are capped.
 
 **Browser policy.** The production build carries a Content-Security-Policy: no inline or remote
 scripts, no `eval` on the page, and network access only to the app itself, `localhost` and origins
-listed at build time in `ELECLYRA_CONNECT_SRC` (HTTPS only).
+listed at build time in `ELECLYRA_CONNECT_SRC` (HTTPS only), plus `api.anthropic.com` for the AI assistant (see below).
 
 **Local services** (`server/`) listen on `127.0.0.1`, refuse foreign `Origin` and `Host` headers,
 require JSON, and are rate and size limited. The compiler runs without a shell, with timeouts, and
@@ -57,6 +57,7 @@ The dev server uses a deliberately relaxed policy; do not expose it.
   it (they send no `Origin`).
 - **Data that leaves your machine:** the compiler endpoint you configure receives your source code.
   The catalog proxy, if you run it, sends your part search text to LCSC (`wmsc.lcsc.com`).
+- **AI assistant:** in its optional "use my API key" mode, pressing Ask AI sends your request, your circuit and the part list to `api.anthropic.com` with your own key. The key is kept only in this browser (the tab's session storage, or local storage if you tick "Remember"), and is sent only in the request header. Nothing is sent until you press the button. AI answers are never run automatically: they go through the same hardened importer as a file, and you press Apply. The "Copy & paste" mode sends nothing from the app.
 - **Local data** (custom ICs, settings, part cache) is stored unencrypted in the browser.
 
 ## Checks

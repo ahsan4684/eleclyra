@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Maximize2, Upload, ZoomIn, ZoomOut } from 'lucide-react';
+import { AiAssistantPanel } from './components/AiAssistantPanel.tsx';
 import { BottomInstrumentsDock } from './components/BottomInstrumentsDock.tsx';
 import { ComponentPalette } from './components/ComponentPalette.tsx';
 import { CustomIcStudioModal } from './components/CustomIcStudioModal.tsx';
@@ -34,6 +35,7 @@ export function App() {
 
   const viewMode = useCircuitStore((s) => s.viewMode);
   const showCodeStudio = useCircuitStore((s) => s.showCodeStudio);
+  const showAiAssistant = useCircuitStore((s) => s.showAiAssistant);
   const showCustomIcStudio = useCircuitStore((s) => s.showCustomIcStudio);
   const showDemoLauncher = useCircuitStore((s) => s.showDemoLauncher);
   const initWorker = useCircuitStore((s) => s.initWorker);
@@ -309,6 +311,7 @@ export function App() {
           <div className="pointer-events-auto flex min-h-0 gap-2.5">
             <RegisterInspector />
             <PropertyInspector />
+            {showAiAssistant && <AiAssistantPanel onApplied={() => requestAnimationFrame(() => schematicRef.current?.fitToScreen())} />}
             {showCodeStudio && (
               <Suspense
                 fallback={

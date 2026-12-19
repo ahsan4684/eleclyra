@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import {
   Activity,
   Binary,
@@ -6,6 +6,7 @@ import {
   Cpu,
   Cuboid,
   Download,
+  FolderOpen,
   Grid2x2,
   HelpCircle,
   Pause,
@@ -20,6 +21,7 @@ import { compileNetlist } from '../engine/netlist.ts';
 import { PRESET_CIRCUITS } from '../engine/presets.ts';
 import { CircuitBoard } from 'lucide-react';
 import { clockHz } from '../engine/clockFreq.ts';
+import { FilesModal } from './FilesModal.tsx';
 import { useCircuitStore } from '../store/circuitStore.ts';
 import { useBenchStore } from '../workbench/benchStore.ts';
 import { LIMITS } from '../security/limits.ts';
@@ -52,6 +54,11 @@ export function TopToolbar({
   const running = useCircuitStore((s) => s.running);
   const speed = useCircuitStore((s) => s.speed);
   const achievedSpeed = useCircuitStore((s) => s.achievedSpeed);
+  const codeErrorCount = useCircuitStore(
+    (s) =>
+      Object.values(s.mcuStates).reduce((n, m) => n + m.compileErrors.length, 0) +
+      Object.values(s.fpgaStates).reduce((n, f) => n + f.compileErrors.length, 0),
+  );
   const fastestClockHz = Math.max(0, ...document.components.filter((c) => c.type === 'clock').map((c) => clockHz(c.props)));
   const simTime = useCircuitStore((s) => s.simTime);
   const converged = useCircuitStore((s) => s.converged);
@@ -88,6 +95,28 @@ export function TopToolbar({
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const [filesOpen, setFilesOpen] = useState(false);
+  const showAiAssistant = useCircuitStore((s) => s.showAiAssistant);
+  const setShowAiAssistant = useCircuitStore((s) => s.setShowAiAssistant);
+
+  const currentJson = () => {
+    const netlist = compileNetlist(document.components, document.wires, document.customIcs);
+    return JSON.stringify(serializeCircuitFile(document, netlist, getCamera()), null, 2);
+  };
+  const openJson = (txt: string) => {
+    const parsed = parseCircuitFile(txt);
+    importDocument(parsed.document);
+    if (parsed.camera) requestAnimationFrame(() => setCamera(parsed.camera!));
+  };
+  const newBlank = () =>
+    importDocument({
+      version: 1,
+      name: 'Untitled circuit',
+      components: [],
+      wires: [],
+      probes: parseCircuitFile(JSON.stringify({ components: [], wires: [] })).document.probes,
+    });
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -330,6 +359,16 @@ export function TopToolbar({
         >
           <Code2 className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Code</span>
+          {codeErrorCount > 0 && (
+            <span
+              role="status"
+              data-testid="code-error-badge"
+              title={`${codeErrorCount} compile error${codeErrorCount > 1 ? 's' : ''} in your firmware or Verilog: open Code to see them`}
+              className="rounded-full bg-rose-500 px-1.5 text-[10px] leading-4 font-bold text-white"
+            >
+              {codeErrorCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -379,8 +418,31 @@ export function TopToolbar({
           <span className="hidden 2xl:inline">Bench</span>
         </button>
 
+        <button
+          type="button"
+          onClick={() => setShowAiAssistant(!showAiAssistant)}
+          aria-pressed={showAiAssistant}
+          title="AI assistant: describe a circuit or a program and let the AI build it"
+          className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition ${showAiAssistant
+            ? 'border-fuchsia-400/50 bg-fuchsia-500/15 text-fuchsia-200'
+            : 'border-slate-700/80 bg-slate-900/70 text-slate-400 hover:text-slate-200'
+            }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">AI</span>
+        </button>
+
         {/* Export / Import / Help */}
         <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setFilesOpen(true)}
+            title="Files: save, open, import, export and delete circuits"
+            className="flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/70 px-2 py-1 text-xs font-medium text-slate-300 hover:text-cyan-200"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Files</span>
+          </button>
           <button
             type="button"
             onClick={handleExport}
@@ -415,6 +477,14 @@ export function TopToolbar({
           </button>
         </div>
       </div>
+      <FilesModal
+        open={filesOpen}
+        onClose={() => setFilesOpen(false)}
+        currentName={document.name}
+        getJson={currentJson}
+        openJson={openJson}
+        onNewBlank={newBlank}
+      />
     </header>
   );
 }

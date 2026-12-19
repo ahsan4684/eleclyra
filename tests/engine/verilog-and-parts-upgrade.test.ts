@@ -4,6 +4,7 @@ import { FpgaInstance, compileVerilog } from '../../src/engine/fpga/verilog.ts';
 import { resolveFpgaPinBindings } from '../../src/engine/fpga/boards.ts';
 import { BUILTIN_DEVICE_DEFS } from '../../src/engine/builtinDevices.ts';
 import { getComponentDef } from '../../src/engine/catalog.ts';
+import { UartLog } from '../../src/engine/mcu/uartLog.ts';
 import { SimulationKernel } from '../../src/engine/worker/simKernel.ts';
 import { clockHz } from '../../src/engine/clockFreq.ts';
 import { boardGpio } from '../../src/engine/boardPinouts.ts';
@@ -141,6 +142,26 @@ describe('C firmware: strings passed to functions', () => {
     // Serial.println(s), (l) and (greeting) all call the string printer
     const calls = (text.match(/_rt_uart_print_str/g) ?? []).length;
     expect(calls).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('Serial console timestamps', () => {
+  it('stamps each line with the simulated time its first character was printed', () => {
+    const log = new UartLog();
+    const print = (text: string) => [...text].forEach((c) => log.put(c.charCodeAt(0)));
+    log.now = 0.012;
+    print('hello\n');
+    log.now = 0.05;
+    print('par');
+    log.now = 0.06;
+    print('tial');
+    expect(log.entries()).toEqual([
+      { t: 0.012, text: 'hello' },
+      { t: 0.05, text: 'partial' },
+    ]);
+    expect(log.text()).toBe('hello\npartial');
+    log.clear();
+    expect(log.entries()).toEqual([]);
   });
 });
 

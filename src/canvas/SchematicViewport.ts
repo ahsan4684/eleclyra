@@ -53,6 +53,9 @@ export interface ViewportCallbacks {
  * Pure TypeScript 60fps HTML5 Canvas 2D schematic controller.
  * Completely decoupled from React state churn: reads latest doc & sim refs inside rAF.
  */
+/** Smallest zoom: low enough that a very tall design (a 160-pin FPGA board and its neighbours) still fits the window */
+const MIN_ZOOM = 0.05;
+
 export class SchematicViewport {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -143,7 +146,7 @@ export class SchematicViewport {
   public zoomBy(factor: number, screenCenter?: Point): void {
     const cx = screenCenter ? screenCenter.x : this.width / 2;
     const cy = screenCenter ? screenCenter.y : this.height / 2;
-    const nextZoom = Math.max(0.25, Math.min(3.5, this.camera.zoom * factor));
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(3.5, this.camera.zoom * factor));
     const scale = nextZoom / this.camera.zoom;
     this.camera.panX = cx - (cx - this.camera.panX) * scale;
     this.camera.panY = cy - (cy - this.camera.panY) * scale;
@@ -180,7 +183,7 @@ export class SchematicViewport {
     const bh = Math.max(120, maxY - minY + pad * 2);
     // centre in the part of the board that is not covered by the floating panels
     const view = this.visibleArea();
-    const zoom = Math.max(0.3, Math.min(1.35, Math.min(view.width / bw, view.height / bh)));
+    const zoom = Math.max(MIN_ZOOM, Math.min(1.35, Math.min(view.width / bw, view.height / bh)));
     this.camera.zoom = zoom;
     this.camera.panX = view.x + (view.width - (minX + maxX) * zoom) / 2;
     this.camera.panY = view.y + (view.height - (minY + maxY) * zoom) / 2;
@@ -206,7 +209,7 @@ export class SchematicViewport {
     this.camera = {
       panX: cam.panX,
       panY: cam.panY,
-      zoom: Math.max(0.25, Math.min(3.5, cam.zoom)),
+      zoom: Math.max(MIN_ZOOM, Math.min(3.5, cam.zoom)),
     };
   }
 

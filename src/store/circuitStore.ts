@@ -229,6 +229,7 @@ export interface CircuitStoreState {
   showRegisterInspector: boolean;
 
   showCodeStudio: boolean;
+  showAiAssistant: boolean;
   showCustomIcStudio: boolean;
   editingCustomIcId: string | null;
   customIcLibrary: CustomIcDefinition[];
@@ -310,6 +311,7 @@ export interface CircuitStoreState {
   setActiveProbeIndex: (idx: number) => void;
 
   setShowCodeStudio: (open: boolean, targetCompId?: string | null) => void;
+  setShowAiAssistant: (open: boolean) => void;
   setShowOscilloscope: (open: boolean) => void;
   setShowInstrumentsDock: (open: boolean) => void;
   setActiveInstrumentTab: (tab: 'oscilloscope' | 'analyzer' | 'split') => void;
@@ -504,6 +506,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     showRegisterInspector: false,
 
     showCodeStudio: false,
+    showAiAssistant: false,
     showCustomIcStudio: false,
     editingCustomIcId: null,
     customIcLibrary: loadStoredCustomIcs(),
@@ -1174,6 +1177,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         showCodeStudio: open,
         activeCodeTargetId: targetCompId !== undefined ? targetCompId : st.activeCodeTargetId,
       })),
+
+    setShowAiAssistant: (open) => set({ showAiAssistant: open }),
 
     setShowOscilloscope: (open) =>
       set((st) => ({

@@ -1,3 +1,4 @@
+import { UartLog } from './uartLog.ts';
 import type { MixedSignalDriver } from '../mna/mnaSolver.ts';
 import type { CompiledNetlist, LogicValue, McuTelemetry, PlacedComponent } from '../types.ts';
 import { boardCompileEnv } from '../boardPinouts.ts';
@@ -101,8 +102,7 @@ export class McuInstance extends VirtualMCU {
   private stepCyclesFn: (cycles: number) => number;
   private resetCpuFn: (clockHz: number) => void;
 
-  private uartLines: string[] = [];
-  private currentUartLine = '';
+  private uart = new UartLog();
   private sourceKey = '';
   private clockHz = 1_000_000;
   private compiledOk = false;
@@ -124,18 +124,7 @@ export class McuInstance extends VirtualMCU {
     this.instance = new WebAssembly.Instance(mod, {
       env: {
         uart_putc: (byteVal: number) => {
-          const ch = byteVal & 0xff;
-          if (ch === 10) {
-            this.uartLines.push(this.currentUartLine);
-            if (this.uartLines.length > 80) this.uartLines.shift();
-            this.currentUartLine = '';
-          } else if (ch !== 13) {
-            this.currentUartLine += String.fromCharCode(ch);
-            if (this.currentUartLine.length > 256) {
-              this.uartLines.push(this.currentUartLine);
-              this.currentUartLine = '';
-            }
-          }
+          this.uart.put(byteVal & 0xff);
         },
       },
     });
@@ -239,8 +228,7 @@ export class McuInstance extends VirtualMCU {
   }
 
   reset(): void {
-    this.uartLines = [];
-    this.currentUartLine = '';
+    this.uart.clear();
     this.memBytes.fill(0, 0, 0x10000);
     if (this.programImage) {
       this.memBytes.set(this.programImage.subarray(0, 0x10000), 0);
@@ -282,6 +270,7 @@ export class McuInstance extends VirtualMCU {
 
   step(dtSec: number): void {
     if (!this.compiledOk) return;
+    this.uart.now += dtSec;
     const cycles = Math.max(1, Math.min(200_000, Math.round(dtSec * this.clockHz)));
     this.stepCyclesFn(cycles);
   }
@@ -328,7 +317,7 @@ export class McuInstance extends VirtualMCU {
     const cyclesLo = this.memView.getUint32(CYCLES_OFF, true);
     const cyclesHi = this.memView.getUint32(CYCLES_OFF + 4, true);
     const cycles = cyclesHi * 4294967296 + cyclesLo;
-    const uartOutput = [...this.uartLines, this.currentUartLine].filter((s) => s.length > 0).join('\n');
+    const uartOutput = this.uart.text();
 
     const pc = this.memView.getUint32(PC_OFF, true);
     const regMap = buildRv32Registers(registers, pc, cyclesLo, this.memView.getUint32(HALTED_OFF, true), {
@@ -346,6 +335,7 @@ export class McuInstance extends VirtualMCU {
       pwmDuty,
       adcValues,
       uartOutput,
+      uartLog: this.uart.entries(),
       compiled: this.compiledOk,
       compileErrors: this.compileErrors,
       instructionCount: this.instructionCount,
