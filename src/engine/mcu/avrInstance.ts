@@ -1,3 +1,4 @@
+import { UartLog } from './uartLog.ts';
 import {
   AVRADC,
   AVRClock,
@@ -274,8 +275,7 @@ export class AvrMcuInstance extends VirtualMCU {
 
   private freqHz: number;
   private programWords = new Uint16Array(0x8000);
-  private uartLines: string[] = [];
-  private currentUartLine = '';
+  private uart = new UartLog();
   private compiledOk = false;
   private compileErrors: Array<{ line: number; col: number; message: string }> = [];
   private wordCount = 0;
@@ -319,18 +319,7 @@ export class AvrMcuInstance extends VirtualMCU {
     this.adc.avcc = 5.0;
     this.adc.aref = 5.0;
     this.usart.onByteTransmit = (val: number) => {
-      const ch = val & 0xff;
-      if (ch === 10) {
-        this.uartLines.push(this.currentUartLine);
-        if (this.uartLines.length > 80) this.uartLines.shift();
-        this.currentUartLine = '';
-      } else if (ch !== 13) {
-        this.currentUartLine += String.fromCharCode(ch);
-        if (this.currentUartLine.length > 256) {
-          this.uartLines.push(this.currentUartLine);
-          this.currentUartLine = '';
-        }
-      }
+      this.uart.put(val & 0xff);
     };
 
     // Load default AVR blink+UART firmware so freshly placed ATmega328P runs out of the box
@@ -409,8 +398,7 @@ export class AvrMcuInstance extends VirtualMCU {
   }
 
   reset(): void {
-    this.uartLines = [];
-    this.currentUartLine = '';
+    this.uart.clear();
     this.cpu.reset();
     this.cpu.progMem.set(this.programWords);
     this.usart.reset();
@@ -444,6 +432,7 @@ export class AvrMcuInstance extends VirtualMCU {
 
   step(dtSec: number): void {
     if (!this.compiledOk) return;
+    this.uart.now += dtSec;
     // Cap cycle burst per sub-step so Web Worker runs cleanly at 60fps
     const targetCycles = Math.max(1, Math.min(48_000, Math.round(dtSec * this.freqHz)));
     const stopAt = this.cpu.cycles + targetCycles;
@@ -498,9 +487,7 @@ export class AvrMcuInstance extends VirtualMCU {
       adcValues.push(Math.round((v / 5.0) * 1023));
     }
 
-    const uartOutput = [...this.uartLines, this.currentUartLine]
-      .filter((s) => s.length > 0)
-      .join('\n');
+    const uartOutput = this.uart.text();
 
     return {
       pc: this.cpu.pc * 2,
@@ -520,6 +507,7 @@ export class AvrMcuInstance extends VirtualMCU {
       ],
       adcValues,
       uartOutput,
+      uartLog: this.uart.entries(),
       compiled: this.compiledOk,
       compileErrors: this.compileErrors,
       instructionCount: this.wordCount,

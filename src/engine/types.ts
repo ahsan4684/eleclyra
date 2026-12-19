@@ -302,6 +302,8 @@ export interface McuTelemetry {
   pwmDuty: number[];
   adcValues: number[];
   uartOutput: string;
+  /** The same lines as `uartOutput`, each with the simulated time its first character was sent */
+  uartLog?: Array<{ t: number; text: string }>;
   compiled: boolean;
   compileErrors: Array<{ line: number; col: number; message: string }>;
   instructionCount: number;

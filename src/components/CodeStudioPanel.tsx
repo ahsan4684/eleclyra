@@ -647,9 +647,25 @@ export default function CodeStudioPanel() {
               className="scroller flex-1 overflow-y-auto p-2 font-mono text-[11px] tabular-nums"
             >
               {isMcuTarget && mcuTel && activeMcuTab === 'console' && (
-                <pre className="whitespace-pre-wrap text-emerald-300">
-                  {mcuTel.uartOutput || '// UART Serial Monitor ready — listening to TX pin...'}
-                </pre>
+                mcuTel.uartLog && mcuTel.uartLog.length > 0 ? (
+                  <div>
+                    <div className="mb-1 text-[10px] text-slate-500">
+                      Times are simulated time when each line started, so they line up with the waveform.
+                    </div>
+                    {mcuTel.uartLog.map((l, i) => (
+                      <div key={i} className="flex gap-2 whitespace-pre-wrap text-emerald-300">
+                        <span className="w-20 shrink-0 text-right text-slate-500" title="Simulated time the line started">
+                          {(l.t * 1000).toFixed(3)} ms
+                        </span>
+                        <span>{l.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <pre className="whitespace-pre-wrap text-emerald-300">
+                    {mcuTel.uartOutput || '// UART Serial Monitor ready — listening to TX pin...'}
+                  </pre>
+                )
               )}
 
               {isMcuTarget && mcuTel && activeMcuTab === 'disasm' && (

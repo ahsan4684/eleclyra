@@ -17,7 +17,7 @@ interface ToastEntry {
   severity: 'error' | 'warn';
   title: string;
   message: string;
-  kind: 'short' | 'burnout' | 'convergence' | 'ground' | 'script';
+  kind: 'short' | 'burnout' | 'convergence' | 'ground' | 'script' | 'compile';
 }
 
 export function DiagnosticsToasts({ modalOpen }: DiagnosticsToastsProps) {
@@ -25,6 +25,8 @@ export function DiagnosticsToasts({ modalOpen }: DiagnosticsToastsProps) {
   const converged = useCircuitStore((s) => s.converged);
   const running = useCircuitStore((s) => s.running);
   const componentTelemetry = useCircuitStore((s) => s.componentTelemetry);
+  const mcuStates = useCircuitStore((s) => s.mcuStates);
+  const fpgaStates = useCircuitStore((s) => s.fpgaStates);
   const components = useCircuitStore((s) => s.document.components);
   const activePresetId = useCircuitStore((s) => s.activePresetId);
 
@@ -91,6 +93,26 @@ export function DiagnosticsToasts({ modalOpen }: DiagnosticsToastsProps) {
       });
     }
 
+    // Firmware (C / assembly) and Verilog compile errors: otherwise they only show inside the Code panel
+    const codeErrors: Array<{ label: string; what: string; list: Array<{ line: number; col: number; message: string }> }> = [];
+    for (const [compId, tel] of Object.entries(mcuStates)) {
+      if (tel.compileErrors.length > 0) codeErrors.push({ label: labelById.get(compId) ?? compId, what: 'Firmware', list: tel.compileErrors });
+    }
+    for (const [compId, tel] of Object.entries(fpgaStates)) {
+      if (tel.compileErrors.length > 0) codeErrors.push({ label: labelById.get(compId) ?? compId, what: 'Verilog', list: tel.compileErrors });
+    }
+    for (const ce of codeErrors.slice(0, 2)) {
+      const first = ce.list[0]!;
+      const more = ce.list.length > 1 ? ` (+${ce.list.length - 1} more)` : '';
+      items.push({
+        id: `compile:${ce.label}:${ce.what}:${first.line}:${first.message}`,
+        severity: 'error',
+        title: `${ce.what} compile error (${ce.label})`,
+        message: `Line ${first.line}: ${first.message}${more}. Open Code to see them all.`,
+        kind: 'compile',
+      });
+    }
+
     // 3. MNA convergence failure (only raise toast while solver actively ran)
     if (!converged && components.length > 0 && running) {
       items.push({
@@ -103,7 +125,7 @@ export function DiagnosticsToasts({ modalOpen }: DiagnosticsToastsProps) {
     }
 
     return items;
-  }, [diagnostics, componentTelemetry, components, converged, running]);
+  }, [diagnostics, componentTelemetry, components, converged, running, mcuStates, fpgaStates]);
 
   // Prune dismissed IDs that disappeared so future occurrences re-notify cleanly
   useEffect(() => {
@@ -125,13 +147,17 @@ export function DiagnosticsToasts({ modalOpen }: DiagnosticsToastsProps) {
     setGraceUntil(Date.now() + GRACE_AFTER_LOAD_MS);
   }, [activePresetId]);
   const firstSeenRef = useRef<Map<string, number>>(new Map());
+  // `rawToasts` is rebuilt on every simulation frame (telemetry objects are new each time), so the timer must follow
+  // the *set of toast ids*; keyed on the array itself it would be restarted every frame and never fire.
+  const toastKey = rawToasts.map((t) => t.id).join('\u0000');
   useEffect(() => {
-    const ids = new Set(rawToasts.map((t) => t.id));
+    const ids = new Set(toastKey ? toastKey.split('\u0000') : []);
     for (const id of [...firstSeenRef.current.keys()]) if (!ids.has(id)) firstSeenRef.current.delete(id);
-    if (rawToasts.length === 0) return;
+    if (ids.size === 0) return;
+    setNow(Date.now());
     const h = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(h);
-  }, [rawToasts]);
+  }, [toastKey]);
 
   const visibleToasts = useMemo(() => {
     if (modalOpen) return [];

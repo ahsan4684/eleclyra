@@ -12,7 +12,8 @@ const extraConnect = (process.env.ELECLYRA_CONNECT_SRC ?? '')
 function pageCsp(dev: boolean): string {
   // Only the dev server is relaxed: React refresh needs inline + eval, HMR needs a WebSocket.
   const script = dev ? "'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:" : "'self' 'wasm-unsafe-eval'";
-  const connect = ["'self'", 'data:', 'blob:', 'http://localhost:*', 'http://127.0.0.1:*', ...extraConnect];
+  // api.anthropic.com: only the AI assistant's "use my API key" mode calls it, and only when the user presses Ask AI
+  const connect = ["'self'", 'data:', 'blob:', 'http://localhost:*', 'http://127.0.0.1:*', 'https://api.anthropic.com', ...extraConnect];
   if (dev) connect.push('ws://localhost:*', 'ws://127.0.0.1:*');
   return [
     "default-src 'self'",

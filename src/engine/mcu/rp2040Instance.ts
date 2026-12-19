@@ -1,3 +1,4 @@
+import { UartLog } from './uartLog.ts';
 import { ConsoleLogger, GPIOPinState, LogLevel, RP2040 } from 'rp2040js';
 import type { MixedSignalDriver } from '../mna/mnaSolver.ts';
 import type { CompiledNetlist, LogicValue, McuTelemetry, PlacedComponent } from '../types.ts';
@@ -188,8 +189,7 @@ export class Rp2040McuInstance extends VirtualMCU {
   private loadedSegments: Array<{ addr: number; data: Uint8Array }> = [];
   private entryPoint?: number;
 
-  private uartLines: string[] = [];
-  private currentUartLine = '';
+  private uart = new UartLog();
   private compiledOk = false;
   private compileErrors: Array<{ line: number; col: number; message: string }> = [];
   private imageByteCount = 0;
@@ -203,18 +203,7 @@ export class Rp2040McuInstance extends VirtualMCU {
     this.rp2040.logger = new ConsoleLogger(LogLevel.Error, false);
 
     this.rp2040.uart[0]!.onByte = (val: number) => {
-      const ch = val & 0xff;
-      if (ch === 10) {
-        this.uartLines.push(this.currentUartLine);
-        if (this.uartLines.length > 80) this.uartLines.shift();
-        this.currentUartLine = '';
-      } else if (ch !== 13) {
-        this.currentUartLine += String.fromCharCode(ch);
-        if (this.currentUartLine.length > 256) {
-          this.uartLines.push(this.currentUartLine);
-          this.currentUartLine = '';
-        }
-      }
+      this.uart.put(val & 0xff);
     };
 
     // Load verified bare-metal Cortex-M0+ blink + UART demo at boot
@@ -282,8 +271,7 @@ export class Rp2040McuInstance extends VirtualMCU {
   }
 
   reset(): void {
-    this.uartLines = [];
-    this.currentUartLine = '';
+    this.uart.clear();
     this.rp2040.reset();
     for (const seg of this.loadedSegments) {
       if (seg.addr >= FLASH_START_ADDRESS && seg.addr < FLASH_START_ADDRESS + this.rp2040.flash.length) {
@@ -324,6 +312,7 @@ export class Rp2040McuInstance extends VirtualMCU {
 
   step(dtSec: number): void {
     if (!this.compiledOk) return;
+    this.uart.now += dtSec;
     const cycleNanos = 1e9 / this.freqHz;
     const targetCycles = Math.max(1, Math.min(36_000, Math.round(dtSec * this.freqHz)));
     const stopAt = this.rp2040.core.cycles + targetCycles;
@@ -384,9 +373,7 @@ export class Rp2040McuInstance extends VirtualMCU {
       adcValues.push(Math.round((v / 3.3) * 4095));
     }
 
-    const uartOutput = [...this.uartLines, this.currentUartLine]
-      .filter((s) => s.length > 0)
-      .join('\n');
+    const uartOutput = this.uart.text();
 
     return {
       pc: this.rp2040.core.PC >>> 0,
@@ -399,6 +386,7 @@ export class Rp2040McuInstance extends VirtualMCU {
       pwmDuty: this.rp2040.pwm.channels.slice(0, 8).map((ch) => ch.cc),
       adcValues,
       uartOutput,
+      uartLog: this.uart.entries(),
       compiled: this.compiledOk,
       compileErrors: this.compileErrors,
       instructionCount: Math.floor(this.imageByteCount / 2),
