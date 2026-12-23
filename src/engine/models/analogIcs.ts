@@ -66,6 +66,14 @@ export function evaluateInAmpTransfer(
   return Math.max(lo, Math.min(hi, raw));
 }
 
+/** 555 output and discharge drive for a given latch state (the latch itself only moves between time steps). */
+export function timer555Drive(vcc: number, gnd: number, outHigh: boolean): { outVoltage: number; rDischarge: number } {
+  if (vcc - gnd < 1.5) return { outVoltage: gnd, rDischarge: 1e9 };
+  return outHigh
+    ? { outVoltage: Math.max(gnd, vcc - 1.2), rDischarge: 1e8 }
+    : { outVoltage: gnd + 0.05, rDischarge: 15 };
+}
+
 /**
  * Simulates internal 555 Timer threshold comparators, SR flip-flop, output stage,
  * and open-collector discharge transistor.

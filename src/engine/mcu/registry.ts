@@ -1,6 +1,6 @@
-import { boardGpio } from '../boardPinouts.ts';
+import { avrPinRoutes, boardGpio } from '../boardPinouts.ts';
 import type { ComponentType, PropValue } from '../types.ts';
-import { AVR_PIN_MAPPINGS, AvrMcuInstance } from './avrInstance.ts';
+import { AVR_PIN_MAPPINGS, AvrMcuInstance, type AvrBoardVariantMeta } from './avrInstance.ts';
 import { McuInstance, RV32_PIN_MAPPINGS } from './mcuInstance.ts';
 import { RP2040_PIN_MAPPINGS, Rp2040McuInstance } from './rp2040Instance.ts';
 import type { McuArchitectureId, McuPinMappingEntry, VirtualMCU } from './virtualMcu.ts';
@@ -139,7 +139,7 @@ registerMcuArchitecture({
   pinMappings: AVR_PIN_MAPPINGS,
   status: 'active',
   notes: 'ATmega2560 extended header AVR8 execution.',
-  createInstance: (clockHz) => new AvrMcuInstance(clockHz, { architecture: 'avr_mega', displayName: 'Arduino Mega 2560' }),
+  createInstance: (clockHz) => new AvrMcuInstance(clockHz, { architecture: 'avr_mega', displayName: 'Arduino Mega 2560', chip: 'atmega2560' }),
 });
 
 registerMcuArchitecture({
@@ -325,6 +325,52 @@ registerRvBackedMcu({
   pinMappings: boardMappings('teensy40'),
   notes: 'High-speed ARM Cortex-M7 Teensy 4.0 3.3V microcontroller.',
 });
+
+// 3. Bare AVR chips with their own register maps (pin routing comes from the symbol's port names)
+function registerAvrChip(opts: {
+  id: string;
+  chip: 'atmega32' | 'atmega16' | 'atmega8' | 'atmega2560';
+  name: string;
+  clockHz: number;
+  notes: string;
+}): void {
+  const architecture = opts.id as McuArchitectureId;
+  const routes = avrPinRoutes(opts.id);
+  const pinMappings: McuPinMappingEntry[] = routes.map((r, idx) => ({
+    pinId: r.pinId,
+    gpioLabel: `P${r.port}${r.bit} (${r.arduino})`,
+    portName: `PORT${r.port}`,
+    bitIndex: idx,
+    adcChannel: r.adcChannel,
+    roles: r.adcChannel === undefined ? ['gpio'] : ['gpio', 'adc'],
+  }));
+  registerMcuArchitecture({
+    id: architecture,
+    componentType: 'mcu_avr',
+    name: opts.name,
+    vendor: 'Microchip / avr8js',
+    coreBitWidth: 8,
+    defaultClockHz: opts.clockHz,
+    vdd: 5.0,
+    supportedFormats: ['c', 'hex', 'elf', 'bin'],
+    pinMappings,
+    status: 'active',
+    notes: opts.notes,
+    createInstance: (clockHz) =>
+      new AvrMcuInstance(clockHz, {
+        architecture,
+        displayName: opts.name,
+        chip: opts.chip,
+        pinRoutes: routes,
+        pinMappings,
+      } as unknown as AvrBoardVariantMeta),
+  });
+}
+
+registerAvrChip({ id: 'avr_atmega32', chip: 'atmega32', name: 'ATmega32A (40-pin DIP)', clockHz: 16_000_000, notes: 'ATmega32A with PORTA-PD, 8-channel ADC and USART.' });
+registerAvrChip({ id: 'avr_atmega16', chip: 'atmega16', name: 'ATmega16A (40-pin DIP)', clockHz: 16_000_000, notes: 'ATmega16A, pin and register compatible with the ATmega32A.' });
+registerAvrChip({ id: 'avr_atmega8', chip: 'atmega8', name: 'ATmega8A (28-pin DIP)', clockHz: 8_000_000, notes: 'ATmega8A with PORTB/C/D, ADC and USART.' });
+registerAvrChip({ id: 'avr_atmega2560', chip: 'atmega2560', name: 'ATmega2560 (TQFP-100)', clockHz: 16_000_000, notes: 'ATmega2560 with PORTA-PL, 16-channel ADC and USART0.' });
 
 export function isMcuComponentType(type: ComponentType): type is McuComponentType {
   return type === 'mcu_rv32' || type === 'mcu_avr' || type === 'mcu_rp2040';

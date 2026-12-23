@@ -1,4 +1,5 @@
 import type { PlacedComponent } from '../types';
+import { evaluateDiode } from '../mna/devices.ts';
 
 export interface DcMotorStepResult {
   rArmature: number;
@@ -99,7 +100,7 @@ export function stepServoMotor(
   }
   // Map typical 5%..10% duty (or high fraction 0..1 when driven directly) cleanly to 0..180 deg
   let norm = dutyEstimate;
-  if (!Number.isFinite(norm) || norm <= 0) {
+  if (!Number.isFinite(norm) || norm < 0) {
     norm = pwmVoltage > gnd + 1.5 ? 0.5 : 0;
   }
   const targetDeg = Math.max(0, Math.min(180, norm * 180));
@@ -111,6 +112,38 @@ export function stepServoMotor(
     angleDeg: prevAngleDeg + delta,
     iDrawAmps: moving ? 0.25 : 0.015,
   };
+}
+
+/** Measures the pulse train on a servo signal pin. `norm` (0..1 of travel) stays null until a pulse is seen. */
+export interface ServoPwm {
+  t: number;
+  high: boolean;
+  riseAt: number | null;
+  period: number | null;
+  norm: number | null;
+}
+
+export function createServoPwm(): ServoPwm {
+  return { t: 0, high: false, riseAt: null, period: null, norm: null };
+}
+
+export function trackServoPwm(s: ServoPwm, high: boolean, dt: number): void {
+  s.t += dt;
+  if (high === s.high) return;
+  s.high = high;
+  if (high) {
+    if (s.riseAt !== null) s.period = s.t - s.riseAt;
+    s.riseAt = s.t;
+    return;
+  }
+  if (s.riseAt === null) return;
+  const width = s.t - s.riseAt;
+  if (width <= 0.0026 && (s.period === null || s.period >= 0.008)) {
+    // Hobby servo pulse, 544..2400 us (Arduino Servo library range) -> 0..180 deg
+    s.norm = Math.max(0, Math.min(1, (width - 0.000544) / (0.0024 - 0.000544)));
+  } else if (s.period !== null && s.period > 0) {
+    s.norm = Math.max(0, Math.min(1, width / s.period));
+  }
 }
 
 /**
@@ -162,13 +195,15 @@ export function evaluateOptocoupler(
   const vf = Math.max(0.8, Number(comp.props.vf ?? 1.2));
   const ctr = Math.max(10, Number(comp.props.ctr ?? 100)) / 100;
   const vDiff = vAnode - vCathode;
-  const conducting = vDiff > vf * 0.7;
-  const ledCurrent = conducting ? Math.min(0.06, Math.max(0, (vDiff - vf) / 25)) : 1e-8;
+  // Same diode law as the LED stamp, so the CTR follows the current that actually flows
+  const id = evaluateDiode(vDiff, { vf, rs: 8.0, n: 1.8, isZener: false, vz: 0 }).id;
+  const ledCurrent = Math.min(0.06, Math.max(1e-8, id));
+  const conducting = ledCurrent > 1e-5;
   const collectorLimit = ledCurrent * ctr;
   const vCe = vCollector - vEmitter;
   // Phototransistor pulls C->E softly when Vce > 0.2V and LED is lit
   let rCeEffective = 1e8;
-  if (collectorLimit > 1e-5 && vCe > 0.05) {
+  if (collectorLimit > 1e-5 && vCe > -0.05) {
     const rSat = Math.max(15, 0.25 / collectorLimit);
     const rActive = Math.max(rSat, vCe / collectorLimit);
     rCeEffective = Math.min(1e7, rActive);

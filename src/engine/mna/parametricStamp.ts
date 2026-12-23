@@ -32,11 +32,15 @@ import {
   evaluateLdoRegulator,
   evaluateSwitchingConverter,
   stepTimer555,
+  timer555Drive,
 } from '../models/analogIcs.ts';
 import {
   evaluateOptocoupler,
   stepDcMotor,
   stepServoMotor,
+  createServoPwm,
+  trackServoPwm,
+  type ServoPwm,
   stepStepperMotor,
 } from '../models/sensorsActuators.ts';
 import {
@@ -57,6 +61,7 @@ export interface ParametricSolverState {
   compOutHigh: Map<string, boolean>;
   motorOmega: Map<string, number>;
   servoAngle: Map<string, number>;
+  servoPwm: Map<string, ServoPwm>;
   stepperAngle: Map<string, number>;
   diodePrevVd: Map<string, number>;
   bjtPrevVbe: Map<string, number>;
@@ -79,6 +84,7 @@ export function createParametricSolverState(): ParametricSolverState {
     compOutHigh: new Map(),
     motorOmega: new Map(),
     servoAngle: new Map(),
+    servoPwm: new Map(),
     stepperAngle: new Map(),
     diodePrevVd: new Map(),
     bjtPrevVbe: new Map(),
@@ -98,6 +104,7 @@ export function clearParametricSolverState(st: ParametricSolverState): void {
   st.compOutHigh.clear();
   st.motorOmega.clear();
   st.servoAngle.clear();
+  st.servoPwm.clear();
   st.stepperAngle.clear();
   st.prevPower.clear();
   st.dmm.clear();
@@ -629,16 +636,8 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
         if (pid > 0) sys.addMatrix(matIdx(pid), matIdx(pid), 1e-8);
       }
 
-      const prevOut = state.timer555Out.get(comp.id) ?? false;
-      const res = stepTimer555(
-        nodeV(nVcc),
-        nodeV(nGnd),
-        nodeV(nTrig),
-        nodeV(nThres),
-        nodeV(nReset),
-        nCtrl > 0 ? nodeV(nCtrl) : null,
-        prevOut,
-      );
+      // Latch is held during the Newton solve; comparators update it after convergence
+      const res = timer555Drive(nodeV(nVcc), nodeV(nGnd), state.timer555Out.get(comp.id) ?? false);
       stampG(nDisch, nGnd, 1 / res.rDischarge);
       if (nOut > 0) {
         const gOut = 1 / 25;
@@ -796,7 +795,10 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
         isZener: false,
         vz: 0,
       });
-      stampG(nC, nE, 1 / ev.rCeEffective);
+      // Active region is a current source, saturation a resistor
+      const active = ev.rCeEffective < 1e7 && ev.rCeEffective > Math.max(15, 0.25 / ev.collectorLimitAmps);
+      if (active) stampI(nC, nE, ev.collectorLimitAmps);
+      else stampG(nC, nE, 1 / ev.rCeEffective);
       return true;
     }
 
@@ -856,7 +858,7 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
       const nPwm = getPinNode(comp.id, 'pwm');
       if (nPwm > 0) sys.addMatrix(matIdx(nPwm), matIdx(nPwm), 1e-7);
       const prevAng = state.servoAngle.get(comp.id) ?? 90;
-      const duty = Number(comp.props.targetDuty ?? 0.5);
+      const duty = state.servoPwm.get(comp.id)?.norm ?? Number(comp.props.targetDuty ?? 0.5);
       const sRes = stepServoMotor(nodeV(nPwm), nodeV(nVcc), nodeV(nGnd), prevAng, duty, dt);
       stampI(nVcc, nGnd, sRes.iDrawAmps);
       stampG(nVcc, nGnd, 1e-4);
@@ -1219,6 +1221,7 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
 
     case 'timer_555': {
       const ctrlNode = getPinNode(comp.id, 'ctrl');
+      const solvedHigh = state.timer555Out.get(comp.id) ?? false;
       const res = stepTimer555(
         nv('vcc'),
         nv('gnd'),
@@ -1229,8 +1232,9 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
         state.timer555Out.get(comp.id) ?? false,
       );
       if (converged) state.timer555Out.set(comp.id, res.outHigh);
-      const iOut = (nv('out') - res.outVoltage) / 25;
-      const iDisch = (nv('disch') - nv('gnd')) / res.rDischarge;
+      const drive = timer555Drive(nv('vcc'), nv('gnd'), solvedHigh);
+      const iOut = (nv('out') - drive.outVoltage) / 25;
+      const iDisch = (nv('disch') - nv('gnd')) / drive.rDischarge;
       env.pinCurrentsByComp[comp.id] = [
         (nv('vcc') - nv('gnd')) / 5000,
         -(nv('vcc') - nv('gnd')) / 5000,
@@ -1402,12 +1406,17 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
     }
 
     case 'servo_motor': {
+      let pwm = state.servoPwm.get(comp.id);
+      if (converged) {
+        if (!pwm) state.servoPwm.set(comp.id, (pwm = createServoPwm()));
+        trackServoPwm(pwm, nv('pwm') - nv('gnd') > 1.5, dt);
+      }
       const sRes = stepServoMotor(
         nv('pwm'),
         nv('vcc'),
         nv('gnd'),
         state.servoAngle.get(comp.id) ?? 90,
-        Number(comp.props.targetDuty ?? 0.5),
+        pwm?.norm ?? Number(comp.props.targetDuty ?? 0.5),
         dt,
       );
       if (converged) state.servoAngle.set(comp.id, sRes.angleDeg);

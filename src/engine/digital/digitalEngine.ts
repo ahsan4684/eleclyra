@@ -728,15 +728,35 @@ export class DigitalEngine {
     // Drain event queue up to tEndPs with safety cycle limit to prevent infinite zero-delay oscillation hangs
     let processedEvents = 0;
     const maxEvents = 4096;
+    // Gate output pin per node, for inertial delay
+    const gateOutByNode = new Map<number, string>();
+    for (const comp of components) {
+      if (comp.type.startsWith('gate_')) gateOutByNode.set(getPinNode(comp.id, 'y'), `${comp.id}:y`);
+    }
     while (this.queue.size > 0 && this.queue.peekTime() <= tEndPs && processedEvents < maxEvents) {
       const evt = this.queue.pop()!;
       processedEvents++;
       if (!evt.netId.startsWith('net:')) continue;
       const node = Number.parseInt(evt.netId.slice(4), 10);
+      // A gate that changed its mind before this edge arrived swallows the pulse (lets cross-coupled latches settle)
+      const gateKey = gateOutByNode.get(node);
+      if (gateKey !== undefined && evt.value !== 'Z' && this.pinOutState.get(gateKey) !== evt.value) continue;
+      // A released (high-Z) output must not override another driver still on the same net
+      let value = evt.value;
+      if (value === 'Z') {
+        for (const [key, state] of this.pinOutState) {
+          if (state === 'Z') continue;
+          const cut = key.lastIndexOf(':');
+          if (getPinNode(key.slice(0, cut), key.slice(cut + 1)) === node) {
+            value = state;
+            break;
+          }
+        }
+      }
       const prev = this.netLogic.get(node);
       const isAnalogEdge = analogUpdatedNodes.delete(node);
-      if (prev === evt.value && !topoChanged && !isAnalogEdge) continue;
-      this.netLogic.set(node, evt.value);
+      if (prev === value && !topoChanged && !isAnalogEdge) continue;
+      this.netLogic.set(node, value);
 
       const consumers = nodeToConsumers.get(node);
       if (consumers) {

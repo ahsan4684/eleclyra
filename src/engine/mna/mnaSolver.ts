@@ -28,6 +28,7 @@ import {
   type StampEnv,
   type TelemetryEnv,
 } from './parametricStamp.ts';
+import { sourceDeviceBranches, sourceDeviceTelemetry, stampSourceDevice } from '../sources/stamp.ts';
 
 /** Supply voltage of a development-board power header pin (`3v3`, `3v32`, `5v` …), or null for other pins */
 function boardRailVoltage(pinId: string): number | null {
@@ -112,7 +113,7 @@ export class MnaSolver {
     const branchIndex = new Map<string, number>();
     let branchCount = 0;
     for (const comp of components) {
-      const cnt = countComponentBranches(comp.type);
+      const cnt = sourceDeviceBranches(comp) ?? countComponentBranches(comp.type);
       if (cnt > 0) {
         branchIndex.set(comp.id, nUnknownV + branchCount);
         branchCount += cnt;
@@ -176,6 +177,7 @@ export class MnaSolver {
       iterBjtVbe.clear();
       iterBjtVbc.clear();
 
+      const opampLimit = new Map<number, number>();
       for (let iter = 0; iter < maxNewtonIters; iter++) {
         iterations = iter + 1;
         this.sys.reset(totalDim);
@@ -260,6 +262,7 @@ export class MnaSolver {
 
         // Stamp components
         for (const comp of components) {
+          if (stampSourceDevice(comp, t, stampEnv)) continue;
           switch (comp.type) {
             case 'ground':
               break;
@@ -570,12 +573,13 @@ export class MnaSolver {
               const iP = matIdx(nP);
               const iN = matIdx(nN);
               if (iOut >= 0) {
+                opampLimit.set(iOut, 2 * rail);
                 this.sys.addMatrix(iOut, bIdx, 1);
                 this.sys.addMatrix(bIdx, iOut, 1);
               }
               if (iP >= 0) this.sys.addMatrix(bIdx, iP, -gm);
               if (iN >= 0) this.sys.addMatrix(bIdx, iN, gm);
-              this.sys.addMatrix(bIdx, bIdx, 1.0); // 1 ohm output impedance
+              this.sys.addMatrix(bIdx, bIdx, -1.0); // 1 ohm output impedance
               this.sys.addRhs(bIdx, vTarget - gm * vdiff);
               break;
             }
@@ -595,8 +599,15 @@ export class MnaSolver {
         const alpha = iter >= 6 ? 0.55 : 1.0;
         let maxDelta = 0;
         for (let i = 0; i < totalDim; i++) {
-          const nextVal = this.sys.solution[i]!;
-          if (!Number.isFinite(nextVal) || Math.abs(nextVal) > 1e5) return false;
+          let nextVal = this.sys.solution[i]!;
+          // Large but finite values are legitimate (shorted or open sources): only reject numeric blow-ups
+          if (!Number.isFinite(nextVal) || Math.abs(nextVal) > 1e12) return false;
+          // Keep early Newton steps of a saturating op-amp output near its rails
+          const lim = iter < 8 ? opampLimit.get(i) : undefined;
+          if (lim !== undefined && Math.abs(nextVal) > lim) {
+            nextVal = Math.sign(nextVal) * lim;
+            limitedThisIter = true;
+          }
           const diff = Math.abs(nextVal - xPrev[i]!);
           if (diff > maxDelta) maxDelta = diff;
           xPrev[i] = xPrev[i]! + alpha * (nextVal - xPrev[i]!);
@@ -690,6 +701,8 @@ export class MnaSolver {
 
     for (const comp of components) {
       const nv = (pinId: string) => nodeVoltages[getPinNode(comp.id, pinId)]!;
+
+      if (sourceDeviceTelemetry(comp, t, telemetryEnv)) continue;
 
       switch (comp.type) {
         case 'ground': {

@@ -9,7 +9,10 @@
   ;; 0x10084: halted (i32: 0=running, 1=halted, 2=illegal opcode)
   ;; 0x10088: cycles (i64)
   ;; 0x10090: clock_hz (i32)
-  ;; 0x10100..0x101FF: MMIO registers (mapped from 0x40000000..0x400000FF)
+  ;; 0x10094: cycles per PWM phase step (reset value 4)
+  ;; 0x10100..0x104FF: MMIO registers (mapped from 0x40000000..0x400003FF)
+  ;;   +0x000 GPIO bank 0 (DIR, OUT, IN, PULLUP, PWM_EN, EFF_OUT)   +0x100 PWM duty, one word per pin (0..95)
+  ;;   +0x320 GPIO bank 1 (pins 32..63)   +0x340 GPIO bank 2 (pins 64..95)   +0x280 ADC channels 0..15 (wide boards)
   (memory (export "memory") 2)
 
   ;; Helper: read register r (x0 always 0)
@@ -40,9 +43,9 @@
     (local $cyc i64)
     (local $hz i64)
     ;; Check MMIO range 0x40000000 .. 0x400000FF
-    (if (i32.eq (i32.and (local.get $addr) (i32.const 0xFFFFFF00)) (i32.const 0x40000000))
+    (if (i32.eq (i32.and (local.get $addr) (i32.const 0xFFFFFC00)) (i32.const 0x40000000))
       (then
-        (local.set $offset (i32.and (local.get $addr) (i32.const 0xFF)))
+        (local.set $offset (i32.and (local.get $addr) (i32.const 0x3FF)))
         ;; 0x80: MILLIS
         (if (i32.eq (local.get $offset) (i32.const 0x80))
           (then
@@ -75,9 +78,9 @@
   ;; Helper: write 32-bit word to RAM or MMIO
   (func $mem_write32 (param $addr i32) (param $val i32)
     (local $offset i32)
-    (if (i32.eq (i32.and (local.get $addr) (i32.const 0xFFFFFF00)) (i32.const 0x40000000))
+    (if (i32.eq (i32.and (local.get $addr) (i32.const 0xFFFFFC00)) (i32.const 0x40000000))
       (then
-        (local.set $offset (i32.and (local.get $addr) (i32.const 0xFF)))
+        (local.set $offset (i32.and (local.get $addr) (i32.const 0x3FF)))
         ;; 0x88: UART_TX
         (if (i32.eq (local.get $offset) (i32.const 0x88))
           (then
@@ -108,44 +111,35 @@
     (i32.store (i32.const 0x10084) (i32.const 0))
     (i64.store (i32.const 0x10088) (i64.const 0))
     (i32.store (i32.const 0x10090) (local.get $clock_hz))
-    ;; Clear MMIO block 0x10100..0x101FF
+    (i32.store (i32.const 0x10094) (i32.const 4))
+    ;; Clear MMIO block 0x10100..0x104FF
     (local.set $i (i32.const 0))
     (loop $clr_mmio
       (i32.store (i32.add (i32.const 0x10100) (local.get $i)) (i32.const 0))
       (local.set $i (i32.add (local.get $i) (i32.const 4)))
-      (br_if $clr_mmio (i32.lt_u (local.get $i) (i32.const 256)))
+      (br_if $clr_mmio (i32.lt_u (local.get $i) (i32.const 1024)))
     )
   )
 
-  ;; Update effective GPIO output combining GPIO_OUT and hardware PWM duty comparators
-  (func $update_pwm_outputs
+;; Update effective GPIO output of one 32-pin bank, combining GPIO_OUT and the PWM duty comparators
+  (func $update_pwm_bank (param $base i32) (param $duty_base i32) (param $phase i32)
     (local $pwm_en i32)
-    (local $gpio_out i32)
     (local $eff i32)
-    (local $phase i32)
     (local $pin i32)
     (local $duty i32)
     (local $bit i32)
 
-    (local.set $pwm_en (i32.load (i32.const 0x10110)))
-    (local.set $gpio_out (i32.load (i32.const 0x10104)))
-    (local.set $eff (local.get $gpio_out))
+    (local.set $pwm_en (i32.load (i32.add (local.get $base) (i32.const 0x10))))
+    (local.set $eff (i32.load (i32.add (local.get $base) (i32.const 4))))
 
     (if (i32.ne (local.get $pwm_en) (i32.const 0))
       (then
-        ;; 8-bit PWM phase at F_cpu / 1024 (~976.56 Hz at 1 MHz)
-        (local.set $phase
-          (i32.and
-            (i32.wrap_i64 (i64.shr_u (i64.load (i32.const 0x10088)) (i64.const 2)))
-            (i32.const 0xFF)
-          )
-        )
         (local.set $pin (i32.const 0))
         (loop $pwm_loop
           (local.set $bit (i32.shl (i32.const 1) (local.get $pin)))
           (if (i32.ne (i32.and (local.get $pwm_en) (local.get $bit)) (i32.const 0))
             (then
-              (local.set $duty (i32.load (i32.add (i32.const 0x10120) (i32.shl (local.get $pin) (i32.const 2)))))
+              (local.set $duty (i32.load (i32.add (local.get $duty_base) (i32.shl (local.get $pin) (i32.const 2)))))
               (if (i32.ge_s (local.get $duty) (i32.const 255))
                 (then (local.set $eff (i32.or (local.get $eff) (local.get $bit))))
                 (else
@@ -163,11 +157,25 @@
             )
           )
           (local.set $pin (i32.add (local.get $pin) (i32.const 1)))
-          (br_if $pwm_loop (i32.lt_u (local.get $pin) (i32.const 16)))
+          (br_if $pwm_loop (i32.lt_u (local.get $pin) (i32.const 32)))
         )
       )
     )
-    (i32.store (i32.const 0x10114) (local.get $eff))
+    (i32.store (i32.add (local.get $base) (i32.const 0x14)) (local.get $eff))
+  )
+
+  (func $update_pwm_outputs
+    (local $phase i32)
+    ;; 8-bit PWM phase: cycles / divider (divider 4 gives ~976 Hz at 1 MHz)
+    (local.set $phase
+      (i32.and
+        (i32.wrap_i64 (i64.div_u (i64.load (i32.const 0x10088)) (i64.extend_i32_u (i32.load (i32.const 0x10094)))))
+        (i32.const 0xFF)
+      )
+    )
+    (call $update_pwm_bank (i32.const 0x10100) (i32.const 0x10200) (local.get $phase))
+    (call $update_pwm_bank (i32.const 0x10420) (i32.const 0x10280) (local.get $phase))
+    (call $update_pwm_bank (i32.const 0x10440) (i32.const 0x10300) (local.get $phase))
   )
 
   ;; Execute up to $max_cycles RV32IM instructions in WebAssembly.

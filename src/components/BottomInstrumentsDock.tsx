@@ -52,7 +52,7 @@ export function BottomInstrumentsDock() {
   return (
     <section
       aria-label="Virtual Lab Instruments"
-      className={`glass-panel z-10 flex shrink-0 flex-col overflow-hidden rounded-xl border border-cyan-500/25 shadow-[0_8px_32px_rgba(0,0,0,0.65)] transition-[height] duration-150 ${heightClass}`}
+      className={`glass-panel z-10 flex max-h-[40vh] shrink-0 flex-col overflow-hidden rounded-xl border border-cyan-500/25 shadow-[0_8px_32px_rgba(0,0,0,0.65)] transition-[height] duration-150 ${heightClass}`}
     >
       {/* Dock Header + ARIA Tablist */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/60 px-2.5">
@@ -77,7 +77,7 @@ export function BottomInstrumentsDock() {
           >
             <Activity className="h-3.5 w-3.5" />
             <span>Oscilloscope</span>
-            <span className="rounded-full bg-slate-800 px-1.5 py-0.2 font-mono text-[10px] text-cyan-300 tabular-nums">
+            <span className="rounded-full bg-slate-800 px-1.5 py-0.2 font-mono text-[11px] text-cyan-300 tabular-nums">
               {activeProbesCount}ch
             </span>
           </button>
@@ -97,7 +97,7 @@ export function BottomInstrumentsDock() {
           >
             <Binary className="h-3.5 w-3.5" />
             <span>Logic Analyzer</span>
-            <span className="rounded-full bg-slate-800 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300 tabular-nums">
+            <span className="rounded-full bg-slate-800 px-1.5 py-0.2 font-mono text-[11px] text-emerald-300 tabular-nums">
               {packetCount > 0 ? `${packetCount} pkt` : `${logicChannels.length} pin`}
             </span>
           </button>

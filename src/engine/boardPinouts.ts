@@ -20,7 +20,89 @@ interface BoardPinout {
   aliases?: Record<number, number>;
 }
 
+const range = (from: number, to: number): number[] => {
+  const step = from <= to ? 1 : -1;
+  return Array.from({ length: Math.abs(to - from) + 1 }, (_, i) => from + i * step);
+};
+
+/**
+ * ATmega16A / ATmega32A, PDIP-40, datasheet pin order (1-20 down the left, 40-21 down the right).
+ * Sketch numbers follow MightyCore's "standard" pinout: PB0-7 = 0-7, PD0-7 = 8-15, PC0-7 = 16-23, PA0-7 = 24-31 (A0-A7).
+ */
+const MEGA32_DIP40: Pick<BoardPinout, 'left' | 'right' | 'macros'> = {
+  left: [
+    'pb0|PB0/D0|0 pb1|PB1/D1|1 pb2|PB2/D2|2 pb3|PB3/D3~|3 pb4|PB4/SS/D4|4 pb5|PB5/MOSI/D5|5 pb6|PB6/MISO/D6|6 pb7|PB7/SCK/D7|7',
+    'rst|RESET 5v|VCC gnd|GND xtal2|XTAL2 xtal1|XTAL1',
+    'pd0|PD0/RX/D8|8 pd1|PD1/TX/D9|9 pd2|PD2/INT0/D10|10 pd3|PD3/INT1/D11|11 pd4|PD4/D12~|12 pd5|PD5/D13~|13 pd6|PD6/D14|14',
+  ].join(' '),
+  right: [
+    ...range(0, 7).map((i) => `pa${i}|PA${i}/A${i}|${24 + i}|${i}`),
+    'aref|AREF gnd2|GND 5v2|AVCC',
+    ...range(7, 2).map((i) => `pc${i}|PC${i}/D${16 + i}|${16 + i}`),
+    'pc1|PC1/SDA/D17|17 pc0|PC0/SCL/D16|16 pd7|PD7/D15~|15',
+  ].join(' '),
+  macros: {
+    LED_BUILTIN: 0,
+    ...Object.fromEntries(range(0, 7).map((i) => [`A${i}`, 24 + i])),
+    SS: 4,
+    MOSI: 5,
+    MISO: 6,
+    SCK: 7,
+    SCL: 16,
+    SDA: 17,
+  },
+};
+
+const ATMEGA328_DIP28: Pick<BoardPinout, 'left' | 'right'> = {
+  left: 'rst|PC6/RST d0|PD0/RX|0 d1|PD1/TX|1 d2|PD2|2 d3|PD3~|3 d4|PD4|4 5v|VCC gnd|GND xtal1|XTAL1 xtal2|XTAL2 d5|PD5~|5 d6|PD6~|6 d7|PD7|7 d8|PB0|8',
+  right: 'a5|PC5/SCL|19|5 a4|PC4/SDA|18|4 a3|PC3|17|3 a2|PC2|16|2 a1|PC1|15|1 a0|PC0|14|0 gnd2|GND aref|AREF 5v2|AVCC d13|PB5/SCK|13 d12|PB4/MISO|12 d11|PB3/MOSI|11 d10|PB2~|10 d9|PB1~|9',
+};
+
+/**
+ * ATmega2560, TQFP-100 in datasheet order (pins 1-50 down the left, 51-100 down the right). Pins that the Arduino
+ * Mega 2560 brings out carry its names (D0-D53, A0-A15 = 54-69); the other port pins are numbered 70 upwards.
+ */
+const ATMEGA2560_TQFP100 = ((): Pick<BoardPinout, 'left' | 'right' | 'macros'> => {
+  const tokens = [
+    'PG5:4 PE0:0 PE1:1 PE2 PE3:5 PE4:2 PE5:3 PE6 PE7 VCC GND PH0:17 PH1:16 PH2 PH3:6 PH4:7 PH5:8 PH6:9',
+    'PB0:53 PB1:52 PB2:51 PB3:50 PB4:10 PB5:11 PB6:12 PB7:13 PH7 PG3 PG4 RESET VCC GND XTAL2 XTAL1',
+    'PL0:49 PL1:48 PL2:47 PL3:46 PL4:45 PL5:44 PL6:43 PL7:42 PD0:21 PD1:20 PD2:19 PD3:18 PD4 PD5 PD6 PD7:38',
+    'PG0:41 PG1:40 PC0:37 PC1:36 PC2:35 PC3:34 PC4:33 PC5:32 PC6:31 PC7:30 VCC GND PJ0:15 PJ1:14 PJ2 PJ3 PJ4 PJ5 PJ6 PG2:39',
+    'PA7:29 PA6:28 PA5:27 PA4:26 PA3:25 PA2:24 PA1:23 PA0:22 PJ7 VCC GND',
+    'PK7:69 PK6:68 PK5:67 PK4:66 PK3:65 PK2:64 PK1:63 PK0:62 PF7:61 PF6:60 PF5:59 PF4:58 PF3:57 PF2:56 PF1:55 PF0:54',
+    'AREF GND AVCC',
+  ]
+    .join(' ')
+    .split(' ');
+  const seen: Record<string, number> = {};
+  const unique = (id: string) => {
+    const n = (seen[id] = (seen[id] ?? 0) + 1);
+    return n === 1 ? id : `${id}${n}`;
+  };
+  let extra = 70;
+  const out = tokens.map((t) => {
+    const [name, num] = t.split(':') as [string, string?];
+    if (name === 'VCC' || name === 'AVCC') return `${unique('5v')}|${name}`;
+    if (name === 'GND') return `${unique('gnd')}|GND`;
+    if (name === 'RESET') return 'rst|RESET';
+    if (!/^P[A-L]\d$/.test(name)) return `${name.toLowerCase()}|${name}`;
+    if (num === undefined) return `${name.toLowerCase()}|${name}|${extra++}`;
+    const n = Number(num);
+    if (n >= 54) return `a${n - 54}|${name}/A${n - 54}|${n}|${n - 54}`;
+    return `d${n}|${name}/D${n}|${n}`;
+  });
+  return {
+    left: out.slice(0, 50).join(' '),
+    right: out.slice(50).join(' '),
+    macros: { LED_BUILTIN: 13, ...Object.fromEntries(range(0, 15).map((i) => [`A${i}`, 54 + i])), SS: 53, MOSI: 51, MISO: 50, SCK: 52, SDA: 20, SCL: 21 },
+  };
+})();
+
 const BOARDS: Record<string, BoardPinout> = {
+  atmega32a_dip: { arch: 'avr_atmega32', ...MEGA32_DIP40 },
+  atmega16a_dip: { arch: 'avr_atmega16', ...MEGA32_DIP40 },
+  atmega8a_dip: { arch: 'avr_atmega8', ...ATMEGA328_DIP28 },
+  atmega2560_tqfp: { arch: 'avr_atmega2560', ...ATMEGA2560_TQFP100 },
   esp32_devkit: {
     arch: 'esp32',
     left: 'rst|EN io36|VP/36|9|1 io39|VN/39|10|2 io34|D34|8|0 io35|D35|11|3 io32|D32|6 io33|D33|7 io25|D25|25 io26|D26|26 io27|D27|27 io14|D14|14 io12|D12|12 io13|D13|13 gnd|GND vin|VIN',
@@ -84,11 +166,7 @@ const BOARDS: Record<string, BoardPinout> = {
     left: 'rst|PB5/RST pb3|PB3/A3|3|3 pb4|PB4/A2|4|2 gnd|GND',
     right: '5v|VCC pb2|PB2/SCK|2|1 pb1|PB1/MISO|1 pb0|PB0/MOSI|0',
   },
-  atmega328p_dip: {
-    arch: 'avr_atmega328p',
-    left: 'rst|PC6/RST d0|PD0/RX|0 d1|PD1/TX|1 d2|PD2|2 d3|PD3~|3 d4|PD4|4 5v|VCC gnd|GND xtal1|XTAL1 xtal2|XTAL2 d5|PD5~|5 d6|PD6~|6 d7|PD7|7 d8|PB0|8',
-    right: 'a5|PC5/SCL|19|5 a4|PC4/SDA|18|4 a3|PC3|17|3 a2|PC2|16|2 a1|PC1|15|1 a0|PC0|14|0 gnd2|GND aref|AREF 5v2|AVCC d13|PB5/SCK|13 d12|PB4/MISO|12 d11|PB3/MOSI|11 d10|PB2~|10 d9|PB1~|9',
-  },
+  atmega328p_dip: { arch: 'avr_atmega328p', ...ATMEGA328_DIP28 },
   attiny13a: {
     arch: 'avr_attiny85',
     left: 'rst|PB5/RST pb3|PB3/A3|3|3 pb4|PB4/A2|4|2 gnd|GND',
@@ -178,6 +256,30 @@ export function boardGpio(arch: string): Array<{ pinId: string; label: string; b
   return [...parse(b.left), ...parse(b.right)]
     .filter((p) => p.bit !== undefined)
     .map((p) => ({ pinId: p.id, label: p.label, bit: p.bit!, ...(p.adc !== undefined ? { adc: p.adc } : {}) }));
+}
+
+export interface AvrChipRoute {
+  pinId: string;
+  port: string;
+  bit: number;
+  adcChannel?: number;
+  /** Arduino-style pin number printed on the symbol (MightyCore / Arduino Mega numbering) */
+  arduino: number;
+}
+
+/** AVR port/bit behind every firmware pin of a chip whose labels start with the port name (`PB0/D0`, `PF0/A0`) */
+export function avrPinRoutes(arch: string): AvrChipRoute[] {
+  return boardGpio(arch).map((p) => {
+    const port = /P([A-L])([0-7])/.exec(p.label);
+    if (!port) throw new Error(`Pin '${p.pinId}' of '${arch}' does not name its AVR port`);
+    return {
+      pinId: p.pinId,
+      port: port[1]!,
+      bit: Number(port[2]),
+      arduino: p.bit,
+      ...(p.adc !== undefined ? { adcChannel: p.adc } : {}),
+    };
+  });
 }
 
 export interface BoardCompileEnv {

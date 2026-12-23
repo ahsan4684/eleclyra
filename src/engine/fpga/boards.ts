@@ -2,6 +2,8 @@ export type FpgaBoardProfileId =
   | 'ice40_hx8k'
   | 'ice40_hx8k_evb'
   | 'ice40_up5k'
+  | 'icestick_hx1k'
+  | 'tinyfpga_bx'
   | 'artix7_35t'
   | 'cyclone4_ep4ce6'
   | 'generic_fpga';
@@ -61,6 +63,32 @@ export const FPGA_BOARD_PROFILES: Record<FpgaBoardProfileId, FpgaBoardProfile> =
     defaultBankAVccio: 3.3,
     defaultBankBVccio: 3.3,
     supportedVccio: [1.8, 2.5, 3.3],
+  },
+  icestick_hx1k: {
+    id: 'icestick_hx1k',
+    name: 'Lattice iCEstick Evaluation Kit',
+    shortLabel: 'ICESTICK',
+    vendor: 'Lattice Semiconductor',
+    partNumber: 'ICE40HX1K-STICK-EVN',
+    maxLuts: 1280,
+    maxDffs: 1280,
+    bramKbits: 64,
+    defaultBankAVccio: 3.3,
+    defaultBankBVccio: 3.3,
+    supportedVccio: [3.3],
+  },
+  tinyfpga_bx: {
+    id: 'tinyfpga_bx',
+    name: 'TinyFPGA BX',
+    shortLabel: 'TINYFPGA BX',
+    vendor: 'TinyFPGA',
+    partNumber: 'ICE40LP8K-CM81',
+    maxLuts: 7680,
+    maxDffs: 7680,
+    bramKbits: 128,
+    defaultBankAVccio: 3.3,
+    defaultBankBVccio: 3.3,
+    supportedVccio: [3.3],
   },
   artix7_35t: {
     id: 'artix7_35t',
@@ -132,8 +160,29 @@ export const OLIMEX_HX8K_EVB_PINS: readonly FpgaPhysicalPinSpec[] = [
   ),
 ];
 
+const io = (pinId: string, label: string): FpgaPhysicalPinSpec => ({ pinId, label, bank: 'A', preferredRole: 'io' });
+
+/** iCEstick: 12 MHz clock, five LEDs, the PMOD socket J2 and the J1 / J3 header I/O, named by connector position */
+export const ICESTICK_PINS: readonly FpgaPhysicalPinSpec[] = [
+  { pinId: 'clk', label: 'CLK', bank: 'A', preferredRole: 'clk' },
+  ...[1, 2, 3, 4, 5].map((i): FpgaPhysicalPinSpec => ({ pinId: `led${i}`, label: `D${i}`, bank: 'A', preferredRole: 'out' })),
+  ...[3, 4, 5, 6, 7, 8, 9, 10].map((i) => io(`j1_${i}`, `J1.${i}`)),
+  ...[1, 2, 3, 4, 7, 8, 9, 10].map((i) => io(`pmod${i}`, `PMOD${i}`)),
+  ...[3, 4, 5, 6, 7, 8, 9, 10].map((i) => io(`j3_${i}`, `J3.${i}`)),
+];
+
+/** TinyFPGA BX: 16 MHz clock, one LED and the header pins PIN_1..PIN_24 */
+export const TINYFPGA_BX_PINS: readonly FpgaPhysicalPinSpec[] = [
+  { pinId: 'clk', label: 'CLK', bank: 'A', preferredRole: 'clk' },
+  { pinId: 'led', label: 'LED', bank: 'A', preferredRole: 'out' },
+  ...Array.from({ length: 24 }, (_, i) => io(`pin${i + 1}`, `PIN_${i + 1}`)),
+];
+
 export function fpgaPhysicalPins(profileId: string): readonly FpgaPhysicalPinSpec[] {
-  return profileId === 'ice40_hx8k_evb' ? OLIMEX_HX8K_EVB_PINS : FPGA_PHYSICAL_PINS;
+  if (profileId === 'ice40_hx8k_evb') return OLIMEX_HX8K_EVB_PINS;
+  if (profileId === 'icestick_hx1k') return ICESTICK_PINS;
+  if (profileId === 'tinyfpga_bx') return TINYFPGA_BX_PINS;
+  return FPGA_PHYSICAL_PINS;
 }
 
 export const FPGA_PHYSICAL_PINS: readonly FpgaPhysicalPinSpec[] = [
@@ -283,7 +332,8 @@ export function resolveFpgaPinBindings(
   const usedSignals = new Set<string>();
 
   const claim = (pinId: string, bit: ExpandedPortBit | undefined): boolean => {
-    if (!bit || assignedByPin.has(pinId) || usedSignals.has(bit.bitSignal)) return false;
+    // a pin the board does not have must never swallow a signal
+    if (!bit || !PINS.some((p) => p.pinId === pinId) || assignedByPin.has(pinId) || usedSignals.has(bit.bitSignal)) return false;
     assignedByPin.set(pinId, bit);
     usedSignals.add(bit.bitSignal);
     return true;

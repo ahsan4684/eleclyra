@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { AlertTriangle, Code2, Cpu, Download, Info, RotateCw, Trash2, Zap } from 'lucide-react';
 import { formatEng } from '../canvas/symbols.ts';
 import { getComponentDef } from '../engine/catalog.ts';
@@ -5,6 +6,46 @@ import { serializeCustomIcFile } from '../engine/customIc/packager.ts';
 import { isMcuComponentType } from '../engine/mcu/registry.ts';
 import { liveSimRef, useCircuitStore } from '../store/circuitStore.ts';
 import { DmmPanel } from './DmmPanel.tsx';
+
+/** Keeps what is typed as text until Enter or leaving the field, so "-5", "0.5" or "4e3" can be entered */
+function NumberField({
+  value,
+  min,
+  max,
+  step,
+  onCommit,
+}: {
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  onCommit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    const num = Number(draft);
+    if (draft.trim() === '' || !Number.isFinite(num)) return;
+    onCommit(Math.min(max ?? Infinity, Math.max(min ?? -Infinity, num)));
+  };
+  return (
+    <input
+      type="number"
+      value={draft ?? value}
+      min={min}
+      max={max}
+      step={step ?? 'any'}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit();
+        else if (e.key === 'Escape') setDraft(null);
+      }}
+      className="w-full rounded border border-slate-700 bg-slate-950/80 px-2 py-1 font-mono text-xs text-cyan-200 tabular-nums outline-none focus:border-cyan-400"
+    />
+  );
+}
 
 export function PropertyInspector() {
   const document = useCircuitStore((s) => s.document);
@@ -87,6 +128,7 @@ export function PropertyInspector() {
                   id="comp-label-input"
                   type="text"
                   value={selectedComp.label}
+                  maxLength={32}
                   onChange={(e) => updateComponentLabel(selectedComp.id, e.target.value)}
                   className="w-full rounded border border-slate-700 bg-slate-950/80 px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-cyan-400"
                 />
@@ -111,19 +153,13 @@ export function PropertyInspector() {
                       </div>
 
                       {schema.kind === 'number' && (
-                        <input
-                          type="number"
+                        <NumberField
+                          key={`${selectedComp.id}:${schema.key}`}
                           value={Number(val ?? 0)}
                           min={schema.min}
                           max={schema.max}
-                          step={schema.step ?? 'any'}
-                          onChange={(e) => {
-                            const num = Number(e.target.value);
-                            if (Number.isFinite(num)) {
-                              updateComponentProp(selectedComp.id, schema.key, num);
-                            }
-                          }}
-                          className="w-full rounded border border-slate-700 bg-slate-950/80 px-2 py-1 font-mono text-xs text-cyan-200 tabular-nums outline-none focus:border-cyan-400"
+                          step={schema.step}
+                          onCommit={(num) => updateComponentProp(selectedComp.id, schema.key, num)}
                         />
                       )}
 

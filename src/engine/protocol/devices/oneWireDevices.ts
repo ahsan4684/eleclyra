@@ -107,7 +107,7 @@ export class Ds18b20Device extends ProtocolDeviceBase implements OneWireHandler 
     const t = Math.floor(signed / 16);
     const th = (this.scratch[2]! << 24) >> 24;
     const tl = (this.scratch[3]! << 24) >> 24;
-    return t > th || t < tl;
+    return t >= th || t <= tl; // datasheet: alarm when T >= TH or T <= TL
   }
 
   // ---- OneWireHandler -------------------------------------------------------------------------

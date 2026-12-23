@@ -23,6 +23,14 @@ body,
   color: #e2e8f0;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   overflow: hidden;
+  /* clip, so focusing something off screen can never scroll the app sideways */
+  overflow: clip;
+}
+
+/* One visible focus ring for every control */
+:where(button, select, a, summary, [role="tab"]):focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 1px;
 }
 
 .tabular-nums {
@@ -115,10 +123,102 @@ dialog::backdrop {
   border-color: #10b981;
 }
 
+/* Shared look of the small labelled buttons (toolbar and floating chips) */
+@layer components {
+  .eleclyra-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    height: 1.875rem;
+    padding-inline: 0.625rem;
+    border-width: 1px;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background-color 0.15s, color 0.15s, border-color 0.15s, filter 0.15s;
+  }
+
+  .eleclyra-btn:hover {
+    filter: brightness(1.25);
+  }
+}
+
+/* Right-hand slot: the panels keep their own look, the slot decides their size */
+.eleclyra-dock {
+  width: min(430px, 34vw);
+}
+
+.eleclyra-dock-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+
+.eleclyra-dock-body[hidden] {
+  display: none;
+}
+
+.eleclyra-dock-body.eleclyra-beside {
+  flex: none;
+  width: 18rem;
+}
+
+.eleclyra-dock-body > aside {
+  width: 100%;
+  height: 100%;
+}
+
+/* Tablet: library and side panel float over the board */
+@media (max-width: 1023.98px) {
+  .eleclyra-left,
+  .eleclyra-right {
+    position: absolute;
+    inset-block: 0;
+    z-index: 30;
+  }
+
+  .eleclyra-left {
+    left: 0;
+  }
+
+  .eleclyra-right {
+    right: 0;
+  }
+
+  .eleclyra-dock {
+    width: min(430px, 80vw);
+  }
+
+  /* panels over the board need to be nearly opaque to stay readable */
+  :is(.eleclyra-left, .eleclyra-right) .glass-panel {
+    background: rgba(8, 13, 26, 0.97);
+  }
+}
+
+/* Phone: bottom sheets */
+@media (max-width: 767.98px) {
+  .eleclyra-left,
+  .eleclyra-right {
+    inset: auto 0 0 0;
+    height: 62%;
+  }
+
+  .eleclyra-dock {
+    width: 100%;
+  }
+
+  .eleclyra-left > aside {
+    width: 100%;
+  }
+}
+
 /* Accessible top-layer toast stack (persistent-toast-notifications baseline + fallbacks) */
 .eleclyra-toast-tray {
   position: fixed;
-  inset: 3.75rem 0.75rem auto auto;
+  inset: auto auto var(--toast-bottom, 5rem) var(--toast-x, 50%);
+  translate: -50% 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -128,7 +228,7 @@ dialog::backdrop {
   flex-direction: column;
   gap: 0.5rem;
   opacity: 0;
-  transform: translateY(-6px);
+  transform: translateY(6px);
   transition: opacity 0.2s ease, transform 0.2s ease;
   transition-behavior: allow-discrete;
 }
@@ -142,7 +242,14 @@ dialog::backdrop {
 @starting-style {
   .eleclyra-toast-tray:is(:popover-open, .\:popover-open) {
     opacity: 0;
-    transform: translateY(-6px);
+    transform: translateY(6px);
+  }
+}
+
+/* On a phone the bottom is taken by sheets and the dock: notifications drop in under the toolbar instead */
+@media (max-width: 767.98px) {
+  .eleclyra-toast-tray {
+    inset: 4rem auto auto 50%;
   }
 }
 

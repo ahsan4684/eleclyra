@@ -2,6 +2,7 @@ import { DEFAULT_FPGA_VERILOG } from './fpga/verilog.ts';
 import type { CustomIcDefinition } from './customIc/types.ts';
 import { BUILTIN_DEVICE_DEFS } from './builtinDevices.ts';
 import { EXTENDED_COMPONENT_CATALOG } from './catalogExtended.ts';
+import { SOURCE_DEVICE_DEFS, upgradeCurrentSource, upgradeFunctionGenerator } from './sources/defs.ts';
 import type {
   ComponentDefinition,
   ComponentType,
@@ -1064,7 +1065,10 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
   },
 
   ...EXTENDED_COMPONENT_CATALOG,
+  current_source: upgradeCurrentSource(EXTENDED_COMPONENT_CATALOG.current_source),
 };
+
+COMPONENT_CATALOG.func_gen = upgradeFunctionGenerator(COMPONENT_CATALOG.func_gen);
 
 /** Resolves a component's effective definition, hydrating Custom ICs & Builtin Devices dynamically */
 export function getComponentDef(
@@ -1074,6 +1078,9 @@ export function getComponentDef(
   const devId = typeof comp.props.deviceId === 'string' ? comp.props.deviceId : '';
   if (devId && BUILTIN_DEVICE_DEFS[devId]) {
     return BUILTIN_DEVICE_DEFS[devId]!;
+  }
+  if (devId && Object.hasOwn(SOURCE_DEVICE_DEFS, devId)) {
+    return SOURCE_DEVICE_DEFS[devId]!;
   }
   // Choosing the Olimex iCE40HX8K-EVB silicon on any FPGA part gives it that board's pins (supply, buttons, LEDs, headers)
   if (comp.type === 'fpga' && comp.props.boardProfile === 'ice40_hx8k_evb' && BUILTIN_DEVICE_DEFS.fpga_olimex_hx8k_evb) {

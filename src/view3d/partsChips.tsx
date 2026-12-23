@@ -1,4 +1,4 @@
-import { useContext, useRef } from 'react';
+import { useContext, useLayoutEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { liveSimRef } from '../store/circuitStore.ts';
@@ -61,31 +61,37 @@ function Strip({ size, position }: { size: V3; position: V3 }) {
   return <mesh geometry={unitBox()} material={tinMat()} position={position} scale={size} castShadow />;
 }
 
-/** Leg from a body edge out over the pin and down into the pad (DIP / SOIC style). */
+/** Leg from a body edge out over the pin and down into the pad (DIP / SOIC style), all legs in one draw call. */
 function ChipLegs({ def, hx, hz, y }: { def: PartProps['def']; hx: number; hz: number; y: number }) {
-  return (
-    <>
-      {def.pins.map((p) => {
-        const px = U(p.dx);
-        const pz = U(p.dy);
-        const tx = Math.max(-hx, Math.min(hx, px));
-        const tz = Math.max(-hz, Math.min(hz, pz));
-        const alongX = Math.abs(px - tx) >= Math.abs(pz - tz);
-        const run = alongX ? Math.abs(px - tx) : Math.abs(pz - tz);
-        return (
-          <group key={p.id}>
-            {run > 0.01 && (
-              <Strip
-                size={alongX ? [run + 0.12, 0.07, 0.24] : [0.24, 0.07, run + 0.12]}
-                position={[(px + tx) / 2, y, (pz + tz) / 2]}
-              />
-            )}
-            <Strip size={alongX ? [0.08, y, 0.14] : [0.14, y, 0.08]} position={[px, y / 2, pz]} />
-          </group>
-        );
-      })}
-    </>
-  );
+  const ref = useRef<THREE.InstancedMesh>(null);
+  useLayoutEffect(() => {
+    const mesh = ref.current;
+    if (!mesh) return;
+    const d = new THREE.Object3D();
+    let n = 0;
+    const strip = (size: V3, position: V3) => {
+      d.position.set(...position);
+      d.scale.set(...size);
+      d.updateMatrix();
+      mesh.setMatrixAt(n++, d.matrix);
+    };
+    for (const p of def.pins) {
+      const px = U(p.dx);
+      const pz = U(p.dy);
+      const tx = Math.max(-hx, Math.min(hx, px));
+      const tz = Math.max(-hz, Math.min(hz, pz));
+      const alongX = Math.abs(px - tx) >= Math.abs(pz - tz);
+      const run = alongX ? Math.abs(px - tx) : Math.abs(pz - tz);
+      if (run > 0.01) {
+        strip(alongX ? [run + 0.12, 0.07, 0.24] : [0.24, 0.07, run + 0.12], [(px + tx) / 2, y, (pz + tz) / 2]);
+      }
+      strip(alongX ? [0.08, y, 0.14] : [0.14, y, 0.08], [px, y / 2, pz]);
+    }
+    mesh.count = n;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }, [def, hx, hz, y]);
+  return <instancedMesh ref={ref} args={[unitBox(), tinMat(), Math.max(1, def.pins.length * 2)]} castShadow />;
 }
 
 // ---------------------------------------------------------------------------------------------

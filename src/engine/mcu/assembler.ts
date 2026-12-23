@@ -12,6 +12,9 @@ export interface AssembledProgram {
   instructionCount: number;
   disassembly: string[];
   errors: AsmError[];
+  /** Label addresses and the address of every instruction line (for the debugger) */
+  labels?: Map<string, number>;
+  codeLines?: Array<{ line: number; addr: number; size: number }>;
 }
 
 const ABI_REGS: Record<string, number> = {
@@ -60,6 +63,16 @@ function parseMemOperand(op: string, labels: Map<string, number>): { offset: num
   return { offset, reg };
 }
 
+/** Immediates that do not fit are an assembly error: truncating them silently changes what the program does */
+function checkRange(value: number, min: number, max: number, what: string): void {
+  if (value < min || value > max) throw new Error(`${what} ${value} is out of range (${min}..${max})`);
+}
+
+function shiftAmount(value: number): number {
+  checkRange(value, 0, 31, 'Shift amount');
+  return value;
+}
+
 function encR(funct7: number, rs2: number, rs1: number, funct3: number, rd: number, opcode: number): number {
   return (
     ((funct7 & 0x7f) << 25) |
@@ -72,6 +85,7 @@ function encR(funct7: number, rs2: number, rs1: number, funct3: number, rd: numb
 }
 
 function encI(imm: number, rs1: number, funct3: number, rd: number, opcode: number): number {
+  checkRange(imm, -2048, 2047, 'Immediate');
   return (
     ((imm & 0xfff) << 20) |
     ((rs1 & 0x1f) << 15) |
@@ -82,6 +96,7 @@ function encI(imm: number, rs1: number, funct3: number, rd: number, opcode: numb
 }
 
 function encS(imm: number, rs2: number, rs1: number, funct3: number, opcode: number): number {
+  checkRange(imm, -2048, 2047, 'Store offset');
   const i = imm | 0;
   return (
     (((i >> 5) & 0x7f) << 25) |
@@ -94,6 +109,7 @@ function encS(imm: number, rs2: number, rs1: number, funct3: number, opcode: num
 }
 
 function encB(imm: number, rs2: number, rs1: number, funct3: number, opcode: number): number {
+  checkRange(imm, -4096, 4094, 'Branch offset');
   const i = imm | 0;
   return (
     (((i >> 12) & 1) << 31) |
@@ -112,6 +128,7 @@ function encU(imm20Upper: number, rd: number, opcode: number): number {
 }
 
 function encJ(imm: number, rd: number, opcode: number): number {
+  checkRange(imm, -1048576, 1048574, 'Jump offset');
   const i = imm | 0;
   return (
     (((i >> 20) & 1) << 31) |
@@ -288,6 +305,10 @@ export function assembleRv32im(source: string): AssembledProgram {
     const size = count * 4;
     parsed.push({ lineNo, op, args, raw: text, addr, byteSize: size });
     addr += size;
+  }
+
+  if (addr > 65536) {
+    errors.push({ line: 1, col: 1, message: `Program too large: ${addr} bytes, the MCU has 65536 bytes of memory` });
   }
 
   if (errors.length > 0) {
@@ -536,13 +557,13 @@ export function assembleRv32im(source: string): AssembledProgram {
           emitWord(curAddr, encI(needImm(2), needReg(1), 7, needReg(0), 0x13), raw);
           break;
         case 'slli':
-          emitWord(curAddr, encI(needImm(2) & 0x1f, needReg(1), 1, needReg(0), 0x13), raw);
+          emitWord(curAddr, encI(shiftAmount(needImm(2)), needReg(1), 1, needReg(0), 0x13), raw);
           break;
         case 'srli':
-          emitWord(curAddr, encI(needImm(2) & 0x1f, needReg(1), 5, needReg(0), 0x13), raw);
+          emitWord(curAddr, encI(shiftAmount(needImm(2)), needReg(1), 5, needReg(0), 0x13), raw);
           break;
         case 'srai':
-          emitWord(curAddr, encI(0x400 | (needImm(2) & 0x1f), needReg(1), 5, needReg(0), 0x13), raw);
+          emitWord(curAddr, encI(0x400 | shiftAmount(needImm(2)), needReg(1), 5, needReg(0), 0x13), raw);
           break;
 
         // OP (RV32I + RV32M)
@@ -621,5 +642,7 @@ export function assembleRv32im(source: string): AssembledProgram {
     instructionCount,
     disassembly,
     errors,
+    labels,
+    codeLines: parsed.filter((p) => !p.op.startsWith('.')).map((p) => ({ line: p.lineNo, addr: p.addr, size: p.byteSize })),
   };
 }

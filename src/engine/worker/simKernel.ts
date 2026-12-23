@@ -65,6 +65,8 @@ export class SimulationKernel {
   private logicChannels: LogicChannelMeta[] = [];
   private lastLogicMask = 0;
   private hasEmittedInitialLogic = false;
+  /** Source-level debugger (src/debugger); null unless the worker attaches one */
+  public debug: { beforeAdvance(mcus: ReadonlyMap<string, VirtualMCU>): void; shouldStop(): boolean } | null = null;
 
   constructor(initialDoc: CircuitDocument) {
     this.doc = initialDoc;
@@ -312,6 +314,21 @@ export class SimulationKernel {
     this.lastMcuStates = map;
   }
 
+  /** 1/50 of the fastest RC half-period seen at a 555 threshold pin. */
+  private timer555Step(id: string): number {
+    const pins = this.netlist.pinToNode;
+    const node = pins[`${id}:thres`];
+    if (node === undefined || node <= 0) return Infinity;
+    let r = Infinity;
+    let c = 0;
+    for (const p of this.doc.components) {
+      if (pins[`${p.id}:a`] !== node && pins[`${p.id}:b`] !== node) continue;
+      if (p.type === 'resistor') r = Math.min(r, Math.max(1, Number(p.props.resistance ?? 1000)));
+      else if (p.type === 'capacitor') c += Number(p.props.capacitance ?? 1e-6);
+    }
+    return c > 0 && Number.isFinite(r) ? (0.693 * r * c) / 50 : Infinity;
+  }
+
   /**
    * Computes optimal sub-step dt based on fastest AC/Clock/PWM source and target sim span.
    */
@@ -331,6 +348,13 @@ export class SimulationKernel {
         if (ic?.brainMode === 'script') {
           dt = Math.min(dt, 10e-6);
         }
+      }
+    }
+    for (const comp of this.doc.components) {
+      if (comp.type === 'servo_motor') {
+        dt = Math.min(dt, 25e-6); // resolve 0.5..2.5 ms control pulses
+      } else if (comp.type === 'timer_555') {
+        dt = Math.min(dt, this.timer555Step(comp.id));
       }
     }
     dt = Math.max(10e-6, Math.min(250e-6, dt));
@@ -364,6 +388,7 @@ export class SimulationKernel {
    */
   advance(totalDtSec: number, maxSubSteps = 240, maxWallMs = 30): KernelSnapshot {
     const startWall = performance.now();
+    this.debug?.beforeAdvance(this.mcus);
     const subDt = this.chooseSubStep(totalDtSec);
     const wanted = Math.max(1, Math.round(totalDtSec / subDt));
     const stepsNeeded = Math.min(maxSubSteps, wanted);
@@ -486,6 +511,8 @@ export class SimulationKernel {
           this.hasEmittedInitialLogic = true;
         }
       }
+
+      if (this.debug?.shouldStop()) break; // breakpoint hit: the whole circuit stops here
 
       if (s >= 4 && performance.now() - startWall > maxWallMs) {
         break;

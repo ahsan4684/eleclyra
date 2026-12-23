@@ -18,6 +18,9 @@ import type { Rotation, Vec } from './units.ts';
 import { nextRotation } from './units.ts';
 import { useBenchSim } from './useBenchSim.ts';
 
+/** Below 1024px a side panel floats over the bench (bottom sheet on phones) */
+const DRAWER = 'max-lg:absolute max-lg:inset-y-0 max-lg:z-10 max-md:inset-x-0 max-md:top-auto max-md:h-3/5 max-md:w-full';
+
 type Tool = 'select' | 'place' | 'solder' | 'desolder' | 'jumper' | 'trace' | 'cut' | 'delete' | 'probe';
 
 const TOOLS: Array<{ id: Tool; label: string; hint: string }> = [
@@ -87,6 +90,7 @@ export default function Workbench() {
   );
   const library = useMemo(() => buildLibrary(customIcs), [customIcs]);
 
+  const [drawer, setDrawer] = useState<'parts' | 'meter' | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [search, setSearch] = useState('');
   const [entry, setEntry] = useState<LibraryEntry | null>(null);
@@ -402,7 +406,12 @@ export default function Workbench() {
 
   return (
     <div role="dialog" aria-modal="true" aria-label="Workbench" data-testid="workbench" className="fixed inset-0 z-[60] flex flex-col bg-slate-950 text-slate-100">
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 px-2 py-1.5">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 px-2 py-1.5 max-lg:flex-nowrap max-lg:overflow-x-auto max-lg:whitespace-nowrap max-lg:[&>*]:shrink-0">
+        {(["parts", "meter"] as const).map((d) => (
+          <button key={d} type="button" aria-pressed={drawer === d} className={`${BTN} lg:hidden`} onClick={() => setDrawer(drawer === d ? null : d)}>
+            {d === "parts" ? "Tools & parts" : "Meter & checks"}
+          </button>
+        ))}
         <strong className="mr-1 text-sm text-cyan-300">Workbench</strong>
         <select aria-label="Board type" className={`${FIELD} !w-36`} value={boardKind} onChange={(e) => setBoardKind(e.target.value as BoardKind)}>
           {Object.entries(BOARD_LABELS).map(([k, label]) => (
@@ -471,8 +480,8 @@ export default function Workbench() {
         </button>
       </div>
 
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-56 flex-col gap-1.5 border-r border-slate-800 p-2">
+      <div className="relative flex min-h-0 flex-1">
+        <aside className={`flex w-56 flex-col gap-1.5 border-r border-slate-800 bg-slate-950 p-2 ${DRAWER} max-lg:left-0 ${drawer === "parts" ? "" : "max-lg:hidden"}`}>
           <div className="grid grid-cols-2 gap-1">
             {TOOLS.map((t) => (
               <button key={t.id} type="button" aria-pressed={tool === t.id} title={t.hint} className={`${BTN} ${tool === t.id ? '!border-cyan-400 !bg-cyan-500/25' : ''}`} onClick={() => choose(t.id)}>
@@ -505,6 +514,7 @@ export default function Workbench() {
                     setEntry(l);
                     setFootprintId(l.footprintId);
                     choose('place');
+                    setDrawer(null);
                   }}
                 >
                   <span className="truncate">{l.name}</span>
@@ -595,7 +605,7 @@ export default function Workbench() {
           </div>
         </main>
 
-        <aside className="flex w-60 flex-col gap-2 overflow-y-auto border-l border-slate-800 p-2 text-xs">
+        <aside className={`flex w-60 flex-col gap-2 overflow-y-auto border-l border-slate-800 bg-slate-950 p-2 text-xs ${DRAWER} max-lg:right-0 ${drawer === "meter" ? "" : "max-lg:hidden"}`}>
           <section className="rounded border border-slate-700 p-2">
             <div className="mb-1 flex items-center justify-between">
               <strong>Multimeter</strong>

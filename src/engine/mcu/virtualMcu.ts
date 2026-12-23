@@ -8,6 +8,10 @@ export type McuArchitectureId =
   | 'avr_mega'
   | 'avr_leonardo'
   | 'avr_attiny85'
+  | 'avr_atmega32'
+  | 'avr_atmega16'
+  | 'avr_atmega8'
+  | 'avr_atmega2560'
   | 'arm_rp2040'
   | 'esp32'
   | 'esp32_s3'
@@ -42,6 +46,8 @@ export interface McuPinMappingEntry {
   adcChannel?: number;
   pwmChannel?: number;
   roles: PinProtocolRole[];
+  /** A second header pin on the same GPIO (e.g. SDA = D2): only used while it is wired */
+  alias?: boolean;
 }
 
 export interface FirmwareBinaryPayload {

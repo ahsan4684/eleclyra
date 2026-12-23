@@ -101,6 +101,9 @@ export class SchematicViewport {
   private hoverReadout: { worldX: number; worldY: number; text: string } | null = null;
 
   private resizeObserver: ResizeObserver;
+  /** True while the camera is where fitToScreen put it; panning, zooming or editing hands it to the user */
+  private autoFit = false;
+  private refitPending = false;
 
   constructor(canvas: HTMLCanvasElement, callbacks: ViewportCallbacks) {
     this.canvas = canvas;
@@ -109,8 +112,15 @@ export class SchematicViewport {
     this.ctx = context;
     this.cb = callbacks;
 
-    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver = new ResizeObserver((entries) => {
+      if (entries.some((e) => e.target === canvas)) this.handleResize();
+      this.refitIfHidden();
+    });
     this.resizeObserver.observe(canvas);
+    // panels and docks opening shrink the free board, not the canvas itself
+    for (const el of canvas.ownerDocument.querySelectorAll('[data-canvas-aperture], [data-canvas-free]')) {
+      this.resizeObserver.observe(el);
+    }
     this.handleResize();
 
     this.attachEvents();
@@ -151,14 +161,13 @@ export class SchematicViewport {
     this.camera.panX = cx - (cx - this.camera.panX) * scale;
     this.camera.panY = cy - (cy - this.camera.panY) * scale;
     this.camera.zoom = nextZoom;
+    this.autoFit = false;
   }
 
-  public fitToScreen(): void {
+  /** World rectangle around everything drawn, or null for an empty board */
+  private contentBounds(): { minX: number; minY: number; maxX: number; maxY: number } | null {
     const doc = this.cb.getDocument();
-    if (doc.components.length === 0 && doc.wires.length === 0) {
-      this.camera = { panX: this.width * 0.35, panY: this.height * 0.35, zoom: 1 };
-      return;
-    }
+    if (doc.components.length === 0 && doc.wires.length === 0) return null;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -178,6 +187,38 @@ export class SchematicViewport {
         maxY = Math.max(maxY, p.y);
       }
     }
+    return { minX, minY, maxX, maxY };
+  }
+
+  /** Re-fits only if the user has not moved the view and the circuit no longer shows completely */
+  private refitIfHidden(): void {
+    if (!this.autoFit) return;
+    // never move the board under a pressed pointer or a half-drawn wire
+    if (this.dragMode || this.draftWire) {
+      this.refitPending = true;
+      return;
+    }
+    this.refitPending = false;
+    const b = this.contentBounds();
+    if (!b) return;
+    const view = this.visibleArea();
+    const { panX, panY, zoom } = this.camera;
+    const hidden =
+      b.minX * zoom + panX < view.x - 4 ||
+      b.minY * zoom + panY < view.y - 4 ||
+      b.maxX * zoom + panX > view.x + view.width + 4 ||
+      b.maxY * zoom + panY > view.y + view.height + 4;
+    if (hidden) this.fitToScreen();
+  }
+
+  public fitToScreen(): void {
+    this.autoFit = true;
+    const bounds = this.contentBounds();
+    if (!bounds) {
+      this.camera = { panX: this.width * 0.35, panY: this.height * 0.35, zoom: 1 };
+      return;
+    }
+    const { minX, minY, maxX, maxY } = bounds;
     const pad = 50;
     const bw = Math.max(120, maxX - minX + pad * 2);
     const bh = Math.max(120, maxY - minY + pad * 2);
@@ -189,16 +230,13 @@ export class SchematicViewport {
     this.camera.panY = view.y + (view.height - (minY + maxY) * zoom) / 2;
   }
 
-  /** Canvas rectangle left free by the panels, taken from where the drawing tools sit between them */
+  /** Canvas rectangle left free by the panels: the empty spacer between the drawing tools and the hint row */
   private visibleArea(): { x: number; y: number; width: number; height: number } {
-    const full = { x: 0, y: 0, width: this.width, height: this.height };
-    const tools = this.canvas.ownerDocument.querySelector('[data-canvas-aperture]');
-    if (!tools) return full;
-    const area = tools.getBoundingClientRect();
     const own = this.canvas.getBoundingClientRect();
-    // too small to be useful (narrow window with every panel open): keep the whole canvas
-    if (area.width < 240 || area.height < 200) return full;
-    return { x: area.left - own.left, y: area.top - own.top + 50, width: area.width, height: area.height - 90 };
+    const free = this.canvas.ownerDocument.querySelector('[data-canvas-free]')?.getBoundingClientRect();
+    // too small to be useful (short window with the dock open): keep the whole canvas
+    if (!free || free.width < 200 || free.height < 100) return { x: 0, y: 0, width: this.width, height: this.height };
+    return { x: free.left - own.left, y: free.top - own.top, width: free.width, height: free.height };
   }
 
   public getCamera(): ViewportCamera {
@@ -211,6 +249,7 @@ export class SchematicViewport {
       panY: cam.panY,
       zoom: Math.max(MIN_ZOOM, Math.min(3.5, cam.zoom)),
     };
+    this.autoFit = false;
   }
 
   public rotatePlacement(): void {
@@ -240,6 +279,7 @@ export class SchematicViewport {
     const tool = this.cb.getTool();
     if (e.button === 1 || (e.button === 0 && (this.spaceHeld || tool === 'pan'))) {
       this.canvas.setPointerCapture(e.pointerId);
+      this.autoFit = false;
       this.dragMode = {
         kind: 'pan',
         startSX: sx,
@@ -257,6 +297,7 @@ export class SchematicViewport {
     // Place mode
     if (tool === 'place' && placingType) {
       const snapped = snapPoint(world);
+      this.autoFit = false;
       this.cb.onAddComponent(placingType, snapped.x, snapped.y, this.placeRotation);
       return;
     }
@@ -299,6 +340,7 @@ export class SchematicViewport {
       const combined = simplifyPolyline([...this.draftWire.points, ...seg.slice(1)]);
 
       if (pinHit || wireHit) {
+        this.autoFit = false;
         if (combined.length >= 2) this.cb.onAddWire(combined);
         this.draftWire = null;
       } else {
@@ -436,6 +478,7 @@ export class SchematicViewport {
           for (const [id, orig] of this.dragMode.origPositions) {
             moves.push({ id, x: orig.x + dx, y: orig.y + dy });
           }
+          this.autoFit = false;
           this.cb.onMoveComponents(moves, commitHistory);
         }
         return;
@@ -522,6 +565,8 @@ export class SchematicViewport {
     }
 
     this.dragMode = null;
+    // a panel that opened while the button was down (selecting a part) is applied now
+    if (this.refitPending) requestAnimationFrame(() => this.refitIfHidden());
   };
 
   private onWheel = (e: WheelEvent) => {
@@ -584,9 +629,16 @@ export class SchematicViewport {
     window.addEventListener('keyup', this.onKeyUp);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.canvas.addEventListener('contentvisibilityautostatechange', this.onContentVisibilityChange);
+    window.addEventListener('eleclyra:cancel-draft', this.onCancelDraft);
   }
 
+  /** The store asks for a half-drawn wire to be dropped (tool change, delete, load, undo) */
+  private onCancelDraft = () => {
+    this.draftWire = null;
+  };
+
   private detachEvents(): void {
+    window.removeEventListener('eleclyra:cancel-draft', this.onCancelDraft);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);

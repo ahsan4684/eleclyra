@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { SimRenderData } from '../canvas/renderer.ts';
 import type { WireSegment } from '../engine/types.ts';
 import { liveSimRef } from '../store/circuitStore.ts';
 import { U, pointAlong, polylineMetrics, voltageRgb } from './helpers.ts';
+import { stdMat, unitSphere } from './materials.ts';
 
 export const WIRE_Y = 0.17;
 
@@ -27,27 +29,31 @@ export function getVmax(sim: SimRenderData | null): number {
   return v;
 }
 
-interface SegGeo {
-  pos: THREE.Vector3;
-  quat: THREE.Quaternion;
-  len: number;
-}
-
-function buildSegments(points: WireSegment['points']): SegGeo[] {
-  const out: SegGeo[] = [];
+/** One wire (runs, bends and the two drops to the pads) as a single geometry: one draw call per wire. */
+export function buildWireGeometry(points: WireSegment['points'], r: number): THREE.BufferGeometry | null {
+  const parts: THREE.BufferGeometry[] = [];
+  const at = (p: { x: number; y: number }, y = WIRE_Y) => new THREE.Vector3(U(p.x), y, U(p.y));
+  const up = new THREE.Vector3(0, 1, 0);
   for (let i = 1; i < points.length; i++) {
-    const a = new THREE.Vector3(U(points[i - 1]!.x), WIRE_Y, U(points[i - 1]!.y));
-    const b = new THREE.Vector3(U(points[i]!.x), WIRE_Y, U(points[i]!.y));
+    const a = at(points[i - 1]!);
+    const b = at(points[i]!);
     const dir = b.clone().sub(a);
     const len = dir.length();
     if (len < 1e-6) continue;
-    out.push({
-      pos: a.clone().add(b).multiplyScalar(0.5),
-      quat: new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()),
-      len,
-    });
+    const g = new THREE.CylinderGeometry(r, r, len, 8, 1, true);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir.normalize()));
+    const mid = a.add(b).multiplyScalar(0.5);
+    parts.push(g.translate(mid.x, mid.y, mid.z));
   }
-  return out;
+  points.forEach((p, i) => {
+    const end = i === 0 || i === points.length - 1;
+    const v = at(p);
+    parts.push(new THREE.SphereGeometry(r, 8, 6).translate(v.x, v.y, v.z));
+    if (end) parts.push(new THREE.CylinderGeometry(r, r, WIRE_Y, 8, 1, true).translate(v.x, WIRE_Y / 2, v.z));
+  });
+  const merged = parts.length ? mergeGeometries(parts) : null;
+  for (const g of parts) g.dispose();
+  return merged;
 }
 
 interface WireMeshProps {
@@ -65,10 +71,9 @@ function WireMesh({ wire, selected, hovered, onDown, onHover }: WireMeshProps) {
     [],
   );
   useEffect(() => () => material.dispose(), [material]);
-  const segs = useMemo(() => buildSegments(wire.points), [wire.points]);
-  const first = wire.points[0];
-  const last = wire.points[wire.points.length - 1];
-  const r = selected ? 0.1 : 0.075;
+  const r = selected ? 0.12 : 0.09;
+  const geometry = useMemo(() => buildWireGeometry(wire.points, r), [wire.points, r]);
+  useEffect(() => () => geometry?.dispose(), [geometry]);
 
   useFrame(() => {
     const sim = liveSimRef.current;
@@ -93,23 +98,7 @@ function WireMesh({ wire, selected, hovered, onDown, onHover }: WireMeshProps) {
       }}
       onPointerOut={() => onHover(null)}
     >
-      {segs.map((s, i) => (
-        <mesh key={i} position={s.pos} quaternion={s.quat} material={material} castShadow>
-          <cylinderGeometry args={[r, r, s.len, 8]} />
-        </mesh>
-      ))}
-      {wire.points.slice(1, -1).map((p, i) => (
-        <mesh key={`j${i}`} position={[U(p.x), WIRE_Y, U(p.y)]} material={material}>
-          <sphereGeometry args={[r, 10, 8]} />
-        </mesh>
-      ))}
-      {[first, last].map((p, i) =>
-        p ? (
-          <mesh key={`e${i}`} position={[U(p.x), WIRE_Y / 2, U(p.y)]} material={material}>
-            <cylinderGeometry args={[r, r, WIRE_Y, 8]} />
-          </mesh>
-        ) : null,
-      )}
+      {geometry && <mesh geometry={geometry} material={material} castShadow />}
     </group>
   );
 }
@@ -168,7 +157,7 @@ export function CurrentBeads({ wires }: { wires: WireSegment[] }) {
       mesh.count = 0;
       return;
     }
-    const step = Math.min(dt, 0.05);
+    const step = Math.min(dt, 0.12);
     let n = 0;
     for (let wi = 0; wi < wires.length && n < MAX_BEADS; wi++) {
       const I = sim.wireCurrents[wi] ?? 0;
@@ -204,6 +193,9 @@ export function CurrentBeads({ wires }: { wires: WireSegment[] }) {
   );
 }
 
+const junctionMat = () =>
+  stdMat('#e0b84a', { metal: 0.9, rough: 0.3, emissive: '#7c5a10', emissiveIntensity: 0.4 });
+
 /** Solder-blob junction markers where 3+ branches meet (positions come from the compiled netlist). */
 export function Junctions() {
   const [pts, setPts] = useState<Array<{ x: number; y: number }>>([]);
@@ -221,10 +213,7 @@ export function Junctions() {
   return (
     <>
       {pts.map((p, i) => (
-        <mesh key={i} position={[U(p.x), WIRE_Y, U(p.y)]}>
-          <sphereGeometry args={[0.17, 12, 10]} />
-          <meshStandardMaterial color="#e0b84a" metalness={0.9} roughness={0.3} emissive="#7c5a10" emissiveIntensity={0.4} />
-        </mesh>
+        <mesh key={i} position={[U(p.x), WIRE_Y, U(p.y)]} scale={0.17} geometry={unitSphere()} material={junctionMat()} />
       ))}
     </>
   );

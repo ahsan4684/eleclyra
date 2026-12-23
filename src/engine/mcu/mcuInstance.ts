@@ -1,7 +1,8 @@
 import { UartLog } from './uartLog.ts';
 import type { MixedSignalDriver } from '../mna/mnaSolver.ts';
 import type { CompiledNetlist, LogicValue, McuTelemetry, PlacedComponent } from '../types.ts';
-import { boardCompileEnv } from '../boardPinouts.ts';
+import { boardCompileEnv, type BoardCompileEnv } from '../boardPinouts.ts';
+import type { DebugProgram, McuDebugHook } from '../../debugger/types.ts';
 import { assembleRv32im } from './assembler.ts';
 import { compileArduinoCToRv32 } from './compiler.ts';
 import {
@@ -31,8 +32,13 @@ const OFF_GPIO_IN = 0x08;
 const OFF_GPIO_PULLUP = 0x0c;
 const OFF_PWM_ENABLE = 0x10;
 const OFF_GPIO_EFF_OUT = 0x14;
-const OFF_PWM_DUTY = 0x20;
+const OFF_PWM_DUTY = 0x100;
 const OFF_ADC_CH = 0x60;
+/** ADC block of boards with more than 8 channels (read by their board runtime) */
+const OFF_ADC_WIDE = 0x280;
+const PWM_DIV_OFF = 0x10094;
+/** MMIO offset of a 32-pin GPIO bank */
+const bankBase = (bank: number): number => MMIO_BASE + (bank === 0 ? 0 : 0x300 + bank * 0x20);
 
 // Pin name -> MCU GPIO bit index mapping
 export const MCU_PIN_MAP: Record<string, number> = {
@@ -84,6 +90,14 @@ export interface McuBoardRuntimeProfile {
   displayName: string;
   defaultVdd: number;
   pinMappings: McuPinMappingEntry[];
+  /** Set when the core stands in for another chip (AVR / RP2040 boards running an Arduino sketch) */
+  sketch?: {
+    env: BoardCompileEnv;
+    /** Swaps in the board's GPIO runtime routines */
+    link: (assembly: string) => string;
+    /** Core cycles per 1/256 of a PWM period */
+    pwmDivider: (clockHz: number) => number;
+  };
 }
 
 /**
@@ -112,6 +126,11 @@ export class McuInstance extends VirtualMCU {
   private mode: 'c' | 'asm' | 'hex' | 'elf' | 'bin' = 'c';
   private firmwareName?: string;
   private programImage: Uint8Array | null = null;
+  private readonly sketch: McuBoardRuntimeProfile['sketch'];
+  /** Source and symbols of the running sketch; null for uploaded binaries and failed builds */
+  debugProgram: DebugProgram | null = null;
+  /** When set (src/debugger), it executes the cycles instead of the free run */
+  debugHook: McuDebugHook | null = null;
 
   constructor(clockHz = 1_000_000, profile?: McuBoardRuntimeProfile) {
     super();
@@ -120,6 +139,7 @@ export class McuInstance extends VirtualMCU {
     this.defaultVdd = profile?.defaultVdd ?? 5.0;
     this.pinMappings = profile?.pinMappings ?? RV32_PIN_MAPPINGS;
     this.clockHz = clockHz;
+    this.sketch = profile?.sketch;
     const mod = getWasmModule();
     this.instance = new WebAssembly.Instance(mod, {
       env: {
@@ -140,6 +160,16 @@ export class McuInstance extends VirtualMCU {
     this.resetCpuFn(this.clockHz);
   }
 
+  private fail(errors: Array<{ line: number; col: number; message: string }>): false {
+    this.compiledOk = false;
+    this.compileErrors = errors;
+    this.instructionCount = 0;
+    this.disassembly = [];
+    this.programImage = null;
+    this.reset();
+    return false;
+  }
+
   compileAndLoad(source: string, mode: 'c' | 'asm', clockHz: number): boolean {
     const key = `${mode}::${clockHz}::${source}`;
     if (key === this.sourceKey) return this.compiledOk;
@@ -149,36 +179,36 @@ export class McuInstance extends VirtualMCU {
     this.clockHz = Math.max(1000, clockHz);
 
     let asmText = source;
+    let cDebug: DebugProgram['c'];
+    this.debugProgram = null;
     if (mode === 'c') {
-      const cRes = compileArduinoCToRv32(source, boardCompileEnv(this.architecture));
+      const cRes = compileArduinoCToRv32(source, this.sketch?.env ?? boardCompileEnv(this.architecture));
       if (!cRes.ok) {
-        this.compiledOk = false;
-        this.compileErrors = cRes.errors;
-        this.instructionCount = 0;
-        this.disassembly = [];
-        this.programImage = null;
-        this.reset();
-        return false;
+        const bareMetal = this.sketch && /#include\s*<(avr|util|pico|hardware)\/|\b(DDR|PORT|PIN)[A-L]\b|volatile\s+uint32_t\s*\*/.test(source);
+        const hint = 'Register-level C is not supported by the built-in compiler (upload a .hex/.elf instead). ';
+        return this.fail(bareMetal ? cRes.errors.map((e) => ({ ...e, message: hint + e.message })) : cRes.errors);
       }
       asmText = cRes.assembly;
+      cDebug = cRes.debug;
+      if (this.sketch) {
+        if (!/^fn_(setup|loop|main):/m.test(asmText)) {
+          return this.fail([{ line: 1, col: 1, message: 'Not an Arduino sketch: it needs setup() and loop().' }]);
+        }
+        asmText = this.sketch.link(asmText);
+      }
+    } else if (this.sketch) {
+      return this.fail([{ line: 1, col: 1, message: 'Assembly is not supported on this board: write an Arduino sketch or upload a .hex/.elf.' }]);
     }
 
     const asmRes = assembleRv32im(asmText);
-    if (!asmRes.ok) {
-      this.compiledOk = false;
-      this.compileErrors = asmRes.errors;
-      this.instructionCount = 0;
-      this.disassembly = [];
-      this.programImage = null;
-      this.reset();
-      return false;
-    }
+    if (!asmRes.ok) return this.fail(asmRes.errors);
 
     this.compiledOk = true;
     this.compileErrors = [];
     this.instructionCount = asmRes.instructionCount;
     this.disassembly = asmRes.disassembly.slice(0, 128);
     this.programImage = asmRes.image;
+    this.debugProgram = { mode, source, asm: asmText, c: cDebug, labels: asmRes.labels ?? new Map(), codeLines: asmRes.codeLines ?? [] };
     this.reset();
     return true;
   }
@@ -192,6 +222,7 @@ export class McuInstance extends VirtualMCU {
     this.clockHz = Math.max(1000, clockHz);
     this.mode = payload.format;
     this.firmwareName = payload.fileName;
+    this.debugProgram = null;
     this.sourceKey = `bin::${payload.format}::${payload.fileName ?? ''}::${payload.data.slice(0, 64)}::${payload.data.length}`;
 
     try {
@@ -234,6 +265,8 @@ export class McuInstance extends VirtualMCU {
       this.memBytes.set(this.programImage.subarray(0, 0x10000), 0);
     }
     this.resetCpuFn(this.clockHz);
+    if (this.sketch) this.memView.setUint32(PWM_DIV_OFF, this.sketch.pwmDivider(this.clockHz), true);
+    this.debugHook?.reset();
   }
 
   /**
@@ -244,50 +277,54 @@ export class McuInstance extends VirtualMCU {
     netlist: CompiledNetlist,
     nodeVoltages: Float64Array,
   ): void {
-    const gpioDir = this.memView.getUint32(MMIO_BASE + OFF_GPIO_DIR, true);
-    let gpioIn = 0;
-
+    const gpioIn = [0, 0, 0];
     const threshV = this.defaultVdd * 0.5;
     for (const mapping of this.pinMappings) {
+      const bank = mapping.bitIndex >>> 5;
       const bitIdx = mapping.bitIndex & 31;
       const node = netlist.pinToNode[`${comp.id}:${mapping.pinId}`] ?? 0;
+      if (mapping.alias && (netlist.nodePins[node]?.length ?? 0) < 2) continue;
       const v = nodeVoltages[node] ?? 0;
-      if (((gpioDir >>> bitIdx) & 1) === 0) {
-        if (v >= threshV) gpioIn |= 1 << bitIdx;
-      } else {
-        const eff = this.memView.getUint32(MMIO_BASE + OFF_GPIO_EFF_OUT, true);
-        if ((eff >>> bitIdx) & 1) gpioIn |= 1 << bitIdx;
-      }
+      const isOut = (this.memView.getUint32(bankBase(bank) + OFF_GPIO_DIR, true) >>> bitIdx) & 1;
+      const high = isOut
+        ? (this.memView.getUint32(bankBase(bank) + OFF_GPIO_EFF_OUT, true) >>> bitIdx) & 1
+        : v >= threshV;
+      if (high) gpioIn[bank] = gpioIn[bank]! | (1 << bitIdx);
 
       if (mapping.adcChannel !== undefined) {
         const adc = Math.max(0, Math.min(1023, Math.round((v / this.defaultVdd) * 1023)));
-        this.memView.setInt32(MMIO_BASE + OFF_ADC_CH + (mapping.adcChannel % 6) * 4, adc, true);
+        if (mapping.adcChannel < 8) {
+          this.memView.setInt32(MMIO_BASE + OFF_ADC_CH + mapping.adcChannel * 4, adc, true);
+        }
+        if (this.sketch) this.memView.setInt32(MMIO_BASE + OFF_ADC_WIDE + (mapping.adcChannel & 15) * 4, adc, true);
       }
     }
 
-    this.memView.setUint32(MMIO_BASE + OFF_GPIO_IN, gpioIn >>> 0, true);
+    for (let bank = 0; bank < 3; bank++) {
+      this.memView.setUint32(bankBase(bank) + OFF_GPIO_IN, gpioIn[bank]! >>> 0, true);
+    }
   }
 
   step(dtSec: number): void {
     if (!this.compiledOk) return;
     this.uart.now += dtSec;
     const cycles = Math.max(1, Math.min(200_000, Math.round(dtSec * this.clockHz)));
-    this.stepCyclesFn(cycles);
+    if (this.debugHook) this.debugHook.run(cycles);
+    else this.stepCyclesFn(cycles);
   }
 
   getMnaDrivers(comp: PlacedComponent, netlist: CompiledNetlist): MixedSignalDriver[] {
     const drivers: MixedSignalDriver[] = [];
-    const gpioDir = this.memView.getUint32(MMIO_BASE + OFF_GPIO_DIR, true);
-    const gpioEffOut = this.memView.getUint32(MMIO_BASE + OFF_GPIO_EFF_OUT, true);
-    const gpioPullup = this.memView.getUint32(MMIO_BASE + OFF_GPIO_PULLUP, true);
-
     for (const mapping of this.pinMappings) {
+      const base = bankBase(mapping.bitIndex >>> 5);
       const bitIdx = mapping.bitIndex & 31;
       const node = netlist.pinToNode[`${comp.id}:${mapping.pinId}`] ?? 0;
       if (node <= 0) continue;
-      const isOut = ((gpioDir >>> bitIdx) & 1) === 1;
-      const isPullup = ((gpioPullup >>> bitIdx) & 1) === 1;
-      const state: LogicValue = isOut ? (((gpioEffOut >>> bitIdx) & 1) === 1 ? '1' : '0') : 'Z';
+      if (mapping.alias && (netlist.nodePins[node]?.length ?? 0) < 2) continue;
+      const isOut = ((this.memView.getUint32(base + OFF_GPIO_DIR, true) >>> bitIdx) & 1) === 1;
+      const isPullup = ((this.memView.getUint32(base + OFF_GPIO_PULLUP, true) >>> bitIdx) & 1) === 1;
+      const high = ((this.memView.getUint32(base + OFF_GPIO_EFF_OUT, true) >>> bitIdx) & 1) === 1;
+      const state: LogicValue = isOut ? (high ? '1' : '0') : 'Z';
       drivers.push({
         compId: comp.id,
         pinId: mapping.pinId,
@@ -307,7 +344,7 @@ export class McuInstance extends VirtualMCU {
       registers.push(this.memView.getInt32(REG_BASE + r * 4, true));
     }
     const pwmDuty: number[] = [];
-    for (let p = 0; p < 16; p++) {
+    for (let p = 0; p < 32; p++) {
       pwmDuty.push(this.memView.getInt32(MMIO_BASE + OFF_PWM_DUTY + p * 4, true));
     }
     const adcValues: number[] = [];
@@ -344,6 +381,37 @@ export class McuInstance extends VirtualMCU {
       arch: this.architecture,
       firmwareName: this.firmwareName,
     };
+  }
+
+  /** Debugger access: execute one instruction (returns 0 once the CPU has halted) */
+  stepInstruction(): number {
+    return this.stepCyclesFn(1);
+  }
+  readPc(): number {
+    return this.memView.getUint32(PC_OFF, true);
+  }
+  readReg(index: number): number {
+    return this.memView.getInt32(REG_BASE + index * 4, true);
+  }
+  readRam(addr: number, bytes: 1 | 4 = 4): number {
+    return bytes === 1 ? this.memBytes[addr & 0xffff]! : this.memView.getInt32(addr & 0xfffc, true);
+  }
+  /** Pin directions, levels and PWM duty as the firmware currently drives them */
+  readPins(): Array<{ pinId: string; label: string; mode: 'in' | 'pullup' | 'out' | 'pwm'; high: boolean; duty: number }> {
+    const word = (off: number) => this.memView.getUint32(MMIO_BASE + off, true);
+    const [dir, inp, pullup, pwm, out] = [OFF_GPIO_DIR, OFF_GPIO_IN, OFF_GPIO_PULLUP, OFF_PWM_ENABLE, OFF_GPIO_EFF_OUT].map(word);
+    return this.pinMappings.map((m) => {
+      const bit = m.bitIndex & 31;
+      const on = (v: number | undefined) => (((v ?? 0) >>> bit) & 1) === 1;
+      const mode = on(dir) ? (on(pwm) ? 'pwm' : 'out') : on(pullup) ? 'pullup' : 'in';
+      return {
+        pinId: m.pinId,
+        label: m.gpioLabel,
+        mode,
+        high: on(on(dir) ? out : inp),
+        duty: mode === 'pwm' ? this.memView.getInt32(MMIO_BASE + OFF_PWM_DUTY + (bit & 15) * 4, true) : 0,
+      };
+    });
   }
 
   /** Direct read helper for unit tests */

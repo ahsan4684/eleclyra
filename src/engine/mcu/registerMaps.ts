@@ -182,7 +182,7 @@ export function buildRv32Registers(
   mm('GPIO_PULLUP', 0x0c, 'MMIO GPIO');
   mm('PWM_ENABLE', 0x10, 'MMIO PWM');
   mm('GPIO_EFF_OUT', 0x14, 'MMIO GPIO');
-  for (let p = 0; p < 16; p++) mm(`PWM_DUTY${p}`, 0x20 + p * 4, 'MMIO PWM');
+  for (let p = 0; p < 32; p++) mm(`PWM_DUTY${p}`, 0x100 + p * 4, 'MMIO PWM');
   for (let c = 0; c < 6; c++) mm(`ADC_CH${c}`, 0x60 + c * 4, 'MMIO ADC');
   mm('SYS_TIMER', 0x80);
   mm('SYS_DELAY', 0x84);

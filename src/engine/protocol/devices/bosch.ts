@@ -279,6 +279,13 @@ export class BoschEnvDevice extends I2cRegisterDevice {
 
   private pendingCtx: ProtocolContext | null = null;
 
+  /** Multi-byte writes are register / value pairs (datasheet 5.2.1); only reads auto-increment */
+  protected override i2cWrite(byte: number, index: number): boolean {
+    if (index % 2 === 0) this.ptr = byte;
+    else this.writeReg(this.ptr, byte);
+    return true;
+  }
+
   protected override run(ctx: ProtocolContext): Record<string, LogicValue> {
     this.pendingCtx = ctx;
     return super.run(ctx);

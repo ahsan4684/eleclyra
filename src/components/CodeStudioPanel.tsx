@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Code2,
   Cpu,
+  Download,
+  FolderOpen,
   Play,
   RotateCcw,
   Server,
@@ -74,9 +76,15 @@ const ABI_NAMES = [
   's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6',
 ];
 
+const MAX_SOURCE_BYTES = 200 * 1024;
+const MCU_SOURCE_EXTS = ['ino', 'c', 'cpp', 'h', 's', 'asm'];
+const FPGA_SOURCE_EXTS = ['v', 'sv'];
+const FIRMWARE_EXTS = ['hex', 'ihex', 'elf', 'bin'];
+
 export default function CodeStudioPanel() {
   const uid = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const sourceInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
 
   const document = useCircuitStore((s) => s.document);
@@ -181,6 +189,13 @@ export default function CodeStudioPanel() {
       return;
     }
 
+    // Arduino sketches (setup/loop) run on every board with the built-in compiler
+    if (/\b(setup|loop)\s*\(/.test(draftCode)) {
+      flashMcuCode(targetComp.id, draftCode, 'c');
+      setRemoteStatus({ kind: 'idle', message: '' });
+      return;
+    }
+
     // 3. ATmega328P / RP2040 configurable GCC compilation endpoint (/server/compiler/)
     const archId = componentTypeToArchId(targetComp.type, targetComp.props);
     const endpoint = compilerEndpoint.trim();
@@ -236,10 +251,8 @@ export default function CodeStudioPanel() {
     }
   };
 
-  const handleUploadFirmware = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !targetComp || !isMcuComponentType(targetComp.type)) return;
+  const uploadFirmware = async (file: File) => {
+    if (!targetComp || !isMcuComponentType(targetComp.type)) return;
 
     if (file.size > LIMITS.maxFirmwareBinaryBytes) {
       setRemoteStatus({ kind: 'err', message: `${file.name} is too large to flash.` });
@@ -263,6 +276,50 @@ export default function CodeStudioPanel() {
     });
   };
 
+  const handleUploadFirmware = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) await uploadFirmware(file);
+  };
+
+  // Loads source text into the editor only; compiling stays a separate, explicit step.
+  // The props sync effect does not re-run here, so the loaded draft is kept.
+  const handleOpenFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !targetComp) return;
+    const ext = file.name.slice(file.name.lastIndexOf('.') + 1).toLowerCase();
+    if (isMcuTarget && FIRMWARE_EXTS.includes(ext)) {
+      await uploadFirmware(file);
+      return;
+    }
+    const reject = (reason: string) =>
+      setRemoteStatus({ kind: 'err', message: `${file.name} ${reason}` });
+    const allowed = isMcuTarget ? MCU_SOURCE_EXTS : FPGA_SOURCE_EXTS;
+    if (!allowed.includes(ext)) return reject('is not a source file for this chip.');
+    if (file.size > MAX_SOURCE_BYTES) return reject('is over the 200 KB limit.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // Control bytes other than tab, newlines and form feed mean this is not text
+    if (bytes.some((b) => b < 9 || (b > 13 && b < 32))) return reject('looks binary, not text.');
+    setDraftCode(new TextDecoder().decode(bytes).replace(/\r\n?/g, '\n'));
+    if (isMcuTarget) setMcuMode(ext === 's' || ext === 'asm' ? 'asm' : 'c');
+    setRemoteStatus({ kind: 'ok', message: `Opened ${file.name}` });
+  };
+
+  const handleSaveFile = () => {
+    if (!targetComp) return;
+    const ext = !isMcuTarget ? 'v' : mcuMode === 'asm' ? 's' : 'ino';
+    const name = `${targetComp.label.replace(/[^\w-]+/g, '_') || 'source'}.${ext}`;
+    const url = URL.createObjectURL(new Blob([draftCode], { type: 'text/plain' }));
+    // `document` is the circuit document in this component, hence window.document
+    const link = window.document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    setRemoteStatus({ kind: 'ok', message: `Saved ${name}` });
+  };
+
   const handleLoadBootDemo = () => {
     if (!targetComp) return;
     if (targetComp.type === 'mcu_avr') {
@@ -283,6 +340,8 @@ export default function CodeStudioPanel() {
   };
 
   const handleModeSwitch = (nextMode: 'c' | 'asm') => {
+    // Re-clicking the active mode must not replace opened source with the template
+    if (nextMode === mcuMode) return;
     setMcuMode(nextMode);
     if (nextMode === 'asm' && !draftCode.trim().startsWith(';')) {
       setDraftCode(DEFAULT_ASM_TEMPLATE);
@@ -419,7 +478,42 @@ export default function CodeStudioPanel() {
               </span>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+              <button
+                type="button"
+                onClick={() => sourceInputRef.current?.click()}
+                disabled={remoteStatus.kind === 'busy'}
+                title={
+                  isMcuTarget
+                    ? 'Open file (.ino .c .cpp .h .s .asm, or .hex/.elf/.bin firmware)'
+                    : 'Open file (.v .sv)'
+                }
+                aria-label="Open file"
+                className="rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-cyan-300 disabled:opacity-50"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+              </button>
+              <input
+                ref={sourceInputRef}
+                type="file"
+                accept={(isMcuTarget ? [...MCU_SOURCE_EXTS, ...FIRMWARE_EXTS] : FPGA_SOURCE_EXTS)
+                  .map((x) => `.${x}`)
+                  .join(',')}
+                aria-label="Choose source file to open"
+                className="hidden"
+                onChange={handleOpenFile}
+              />
+              <button
+                type="button"
+                onClick={handleSaveFile}
+                disabled={remoteStatus.kind === 'busy'}
+                title={`Save file (.${!isMcuTarget ? 'v' : mcuMode === 'asm' ? 's' : 'ino'})`}
+                aria-label="Save file"
+                className="rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-cyan-300 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+
               {isMcuTarget && (
                 <>
                   <button
