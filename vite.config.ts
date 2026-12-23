@@ -75,6 +75,8 @@ function securityPolicy(): Plugin {
 }
 
 export default defineConfig({
+  // '/' everywhere except GitHub Pages, where the site lives under /eleclyra/ (see scripts/deploy-pages.mjs)
+  base: process.env.ELECLYRA_BASE ?? '/',
   plugins: [react(), tailwindcss(), securityPolicy()],
   server: {
     headers: BASE_HEADERS,

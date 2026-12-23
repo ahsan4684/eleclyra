@@ -8,7 +8,9 @@ It is still being built, so some parts are simplified and you may find mistakes.
 
 ## Try it
 
-You need [Node.js](https://nodejs.org) 22 or newer.
+**Open it in your browser: <https://ahsan4684.github.io/eleclyra/>**
+
+To run it on your own computer instead, you need [Node.js](https://nodejs.org) 22 or newer.
 
 ```bash
 git clone https://github.com/ahsan4684/eleclyra.git
