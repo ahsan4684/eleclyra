@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FilePlus2, FolderOpen, Pencil, Save, Trash2, Upload, X } from 'lucide-react';
+import { useReturnFocus } from './useReturnFocus';
+import { Copy, Download, FilePlus2, FolderOpen, Pencil, Save, Trash2, Upload, X } from 'lucide-react';
 import {
   cleanFileName,
   deleteFile,
+  duplicateFile,
+  freeFileName,
   listFiles,
   renameFile,
   saveFile,
   type SavedFile,
 } from '../files/fileLibrary.ts';
+import { downloadBlob, exportFileName } from '../export/download.ts';
+import { useCircuitStore } from '../store/circuitStore.ts';
 import { LIMITS } from '../security/limits.ts';
 
 interface FilesModalProps {
@@ -24,15 +29,10 @@ interface FilesModalProps {
 }
 
 export function downloadText(filename: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-  const a = window.document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(filename, new Blob([text], { type: 'application/json' }));
 }
 
-const fileSlug = (name: string) => `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'circuit'}.circuit.json`;
+const circuitFileName = (name: string) => exportFileName(name, '.circuit.json');
 
 function storage(): Storage | null {
   try {
@@ -44,6 +44,7 @@ function storage(): Storage | null {
 
 export function FilesModal({ open, onClose, currentName, getJson, openJson, onNewBlank }: FilesModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  useReturnFocus(open);
   const pickerRef = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<SavedFile[]>([]);
   const [name, setName] = useState('');
@@ -80,6 +81,9 @@ export function FilesModal({ open, onClose, currentName, getJson, openJson, onNe
     if (!s) return say('error', 'This browser blocks saving. Use Export to keep the circuit as a file.');
     const res = saveFile(s, name, getJson());
     if (!res.ok) return say('error', res.error);
+    // the board takes the saved name, so exports and the next save use it too
+    useCircuitStore.setState((st) => ({ document: { ...st.document, name: res.file.name } }));
+    setName(res.file.name);
     refresh();
     say('ok', `Saved "${res.file.name}" in this browser.`);
   };
@@ -99,6 +103,15 @@ export function FilesModal({ open, onClose, currentName, getJson, openJson, onNe
     if (s && deleteFile(s, f.id)) say('ok', `Deleted "${f.name}". The circuit on the board was not changed.`);
     else say('error', 'The file could not be deleted.');
     setConfirmDelete(null);
+    refresh();
+  };
+
+  const handleDuplicate = (f: SavedFile) => {
+    const s = storage();
+    if (!s) return;
+    const res = duplicateFile(s, f.id);
+    if (res.ok) say('ok', `Duplicated as "${res.file.name}".`);
+    else say('error', res.error);
     refresh();
   };
 
@@ -126,8 +139,14 @@ export function FilesModal({ open, onClose, currentName, getJson, openJson, onNe
         try {
           openJson(text); // validates with the hardened importer; the last valid file stays on the board
           const s = storage();
-          if (s) saveFile(s, file.name.replace(/\.circuit\.json$|\.json$/i, ''), text);
           opened++;
+          if (s) {
+            // never overwrite a circuit saved earlier just because the imported file has the same name
+            const res = saveFile(s, freeFileName(s, file.name.replace(/\.circuit\.json$|\.json$/i, '')), text);
+            // rename only: reopening would ask about unknown scripts a second time
+            if (res.ok) useCircuitStore.setState((st) => ({ document: { ...st.document, name: res.file.name } }));
+            else problems.push(`${file.name}: opened but not saved. ${res.error}`);
+          }
         } catch (err) {
           problems.push(`${file.name}: ${err instanceof Error ? err.message : 'not a circuit file'}`);
         }
@@ -143,7 +162,7 @@ export function FilesModal({ open, onClose, currentName, getJson, openJson, onNe
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby="files-dialog-title"
+      aria-labelledby="files-dialog-title" aria-modal="true"
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={onClose}
       className="m-auto w-full max-w-2xl rounded-xl border border-cyan-500/30 bg-slate-950/95 p-0 text-slate-100 shadow-2xl"
@@ -175,7 +194,7 @@ export function FilesModal({ open, onClose, currentName, getJson, openJson, onNe
             </button>
             <button
               type="button"
-              onClick={() => downloadText(fileSlug(name), getJson())}
+              onClick={() => downloadText(circuitFileName(name), getJson())}
               className="flex items-center gap-1 rounded-md border border-slate-600 bg-slate-900 px-3 py-1.5 text-slate-200 hover:border-cyan-400"
             >
               <Download className="h-3.5 w-3.5" /> Export to computer
@@ -244,7 +263,10 @@ export function FilesModal({ open, onClose, currentName, getJson, openJson, onNe
                         onChange={(e) => setRenaming({ id: f.id, value: e.target.value })}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') handleRename();
-                          if (e.key === 'Escape') setRenaming(null);
+                          if (e.key === 'Escape') {
+                            e.preventDefault(); // cancel the rename only, not the whole dialog
+                            setRenaming(null);
+                          }
                         }}
                         onBlur={handleRename}
                         aria-label="New file name"
@@ -260,11 +282,14 @@ export function FilesModal({ open, onClose, currentName, getJson, openJson, onNe
                   <button type="button" onClick={() => handleOpen(f)} title="Open on the board" className="flex items-center gap-1 rounded px-2 py-1 text-cyan-300 hover:bg-cyan-500/10">
                     <FolderOpen className="h-3.5 w-3.5" /> Open
                   </button>
-                  <button type="button" onClick={() => downloadText(fileSlug(f.name), f.json)} title="Download as a file" className="flex items-center gap-1 rounded px-2 py-1 text-slate-300 hover:bg-slate-800">
+                  <button type="button" onClick={() => downloadText(circuitFileName(f.name), f.json)} title="Download as a file" className="flex items-center gap-1 rounded px-2 py-1 text-slate-300 hover:bg-slate-800">
                     <Download className="h-3.5 w-3.5" /> Export
                   </button>
                   <button type="button" onClick={() => setRenaming({ id: f.id, value: f.name })} title="Rename" className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
                     <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button type="button" onClick={() => handleDuplicate(f)} title="Duplicate" aria-label={`Duplicate ${f.name}`} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
+                    <Copy className="h-3.5 w-3.5" />
                   </button>
                   {confirmDelete === f.id ? (
                     <span className="flex items-center gap-1.5 text-rose-200">

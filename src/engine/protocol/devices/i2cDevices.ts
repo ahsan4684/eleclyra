@@ -30,8 +30,22 @@ export class Mpu6050Device extends I2cRegisterDevice {
     this.frozen = new Uint8Array(14);
   }
 
+  private nextSample = 0;
+
   protected override tick(ctx: ProtocolContext): void {
     this.lastCtx = ctx;
+    if ((this.regs[0x6b]! & 0x40) !== 0) {
+      this.nextSample = 0;
+      return;
+    }
+    // sample rate = gyro output rate (8 kHz with the DLPF off, else 1 kHz) / (1 + SMPLRT_DIV)
+    const dlpf = this.regs[0x1a]! & 7;
+    const period = (1 + this.regs[0x19]!) / (dlpf === 0 || dlpf === 7 ? 8000 : 1000);
+    if (this.nextSample === 0) this.nextSample = ctx.t + period;
+    else if (ctx.t >= this.nextSample) {
+      this.regs[0x3a] = this.regs[0x3a]! | 0x01; // DATA_RDY_INT
+      this.nextSample = ctx.t + period;
+    }
   }
 
   private sensorBlock(ctx: ProtocolContext): Uint8Array {
@@ -61,11 +75,13 @@ export class Mpu6050Device extends I2cRegisterDevice {
       if (!asleep && this.lastCtx) this.frozen = this.sensorBlock(this.lastCtx);
       return this.frozen[reg - 0x3b]!;
     }
-    return reg < 128 ? this.regs[reg]! : 0;
+    const v = reg < 128 ? this.regs[reg]! : 0;
+    if (reg === 0x3a) this.regs[0x3a] = 0; // INT_STATUS clears on read
+    return v;
   }
 
   protected writeReg(reg: number, value: number): void {
-    if (reg > 0x75 || (reg >= 0x3b && reg <= 0x48) || reg === 0x75) return;
+    if (reg > 0x75 || reg === 0x3a || (reg >= 0x3b && reg <= 0x48) || reg === 0x75) return;
     if (reg === 0x6b) {
       if (value & 0x80) {
         this.resetRegs(); // DEVICE_RESET
@@ -81,8 +97,13 @@ export class Mpu6050Device extends I2cRegisterDevice {
 // ===================================================================================================
 export class Ds3231Device extends I2cRegisterDevice {
   private readonly regs = new Uint8Array(0x13);
-  /** UTC epoch seconds at simulation time 0 */
-  private epoch0 = 0;
+  /** The counters as last set; an impossible date (29 Feb before the year is written) is kept as written */
+  private clk = { sec: 0, min: 0, hour: 0, date: 1, month: 1, year: 26 };
+  /** Free-running 1..7 day counter, independent of the date (Sunday = 1 at power-on) */
+  private dow = 1;
+  /** Simulation time at which `clk` was exact */
+  private anchor = 0;
+  private writing = false;
   private hour12 = false;
   private lastCtx: ProtocolContext | null = null;
 
@@ -95,46 +116,90 @@ export class Ds3231Device extends I2cRegisterDevice {
     this.regs[0x0e] = 0x1c;
     this.regs[0x0f] = 0x88; // OSF (oscillator stopped) set at power-up, EN32kHz on
     const start = typeof ctx.props.rtcStart === 'string' ? Date.parse(String(ctx.props.rtcStart)) : NaN;
-    const base = Number.isFinite(start) ? start : Date.UTC(2026, 0, 1, 0, 0, 0);
-    this.epoch0 = base / 1000 - ctx.t;
+    const d = new Date(Number.isFinite(start) ? start : Date.UTC(2026, 0, 1, 0, 0, 0));
+    this.load(d);
+    this.dow = d.getUTCDay() + 1;
+    this.anchor = ctx.t;
     this.hour12 = false;
+    this.writing = false;
+  }
+
+  private load(d: Date): void {
+    this.clk = {
+      sec: d.getUTCSeconds(),
+      min: d.getUTCMinutes(),
+      hour: d.getUTCHours(),
+      date: d.getUTCDate(),
+      month: d.getUTCMonth() + 1,
+      year: d.getUTCFullYear() - 2000,
+    };
+  }
+
+  /** Counts the whole seconds elapsed since the anchor, checking the alarms on each one */
+  private advance(): void {
+    const n = Math.floor(this.now - this.anchor + 1e-9);
+    if (n <= 0) return;
+    this.anchor += n;
+    for (let i = 0; i < n; i++) {
+      const c = this.clk;
+      const d = new Date(Date.UTC(2000 + c.year, c.month - 1, c.date, c.hour, c.min, c.sec + 1));
+      this.load(d);
+      if (c.sec === 59 && c.min === 59 && c.hour === 23) this.dow = (this.dow % 7) + 1;
+      this.checkAlarms();
+    }
+  }
+
+  private hourReg(h: number): number {
+    if (!this.hour12) return bcd(h);
+    return 0x40 | ((h >= 12 ? 1 : 0) << 5) | bcd(h % 12 === 0 ? 12 : h % 12);
+  }
+
+  private checkAlarms(): void {
+    const c = this.clk;
+    const r = this.regs;
+    // a set mask bit (bit 7) means "don't care"; DY/DT (bit 6) selects day-of-week or date
+    const field = (reg: number, value: number, bits = 0x7f): boolean => (r[reg]! & 0x80) !== 0 || (r[reg]! & bits) === value;
+    const day = (reg: number): boolean => (r[reg]! & 0x40 ? field(reg, this.dow, 0x0f) : field(reg, bcd(c.date), 0x3f));
+    const min = bcd(c.min);
+    const hour = this.hourReg(c.hour);
+    if (field(0x07, bcd(c.sec)) && field(0x08, min) && field(0x09, hour) && day(0x0a)) r[0x0f] = r[0x0f]! | 0x01;
+    if (c.sec === 0 && field(0x0b, min) && field(0x0c, hour) && day(0x0d)) r[0x0f] = r[0x0f]! | 0x02;
   }
 
   protected override tick(ctx: ProtocolContext): void {
     this.lastCtx = ctx;
+    // counters are not updated in the middle of a write transaction
+    if (!this.writing) this.advance();
   }
 
-  private nowDate(): Date {
-    return new Date((this.epoch0 + this.now) * 1000);
+  protected override i2cStart(): void {
+    this.writing = false;
+    this.advance();
   }
-
-  private setFromFields(f: { sec: number; min: number; hour: number; date: number; month: number; year: number }): void {
-    const ms = Date.UTC(2000 + f.year, f.month - 1, f.date, f.hour, f.min, f.sec);
-    if (Number.isFinite(ms)) this.epoch0 = ms / 1000 - this.now;
+  protected override i2cAddressed(read: boolean): void {
+    this.writing = !read;
+  }
+  protected override i2cStop(): void {
+    this.writing = false;
   }
 
   protected readReg(reg: number): number {
-    const d = this.nowDate();
+    const c = this.clk;
     switch (reg) {
       case 0x00:
-        return bcd(d.getUTCSeconds());
+        return bcd(c.sec);
       case 0x01:
-        return bcd(d.getUTCMinutes());
-      case 0x02: {
-        const h = d.getUTCHours();
-        if (!this.hour12) return bcd(h);
-        const pm = h >= 12 ? 1 : 0;
-        const h12 = h % 12 === 0 ? 12 : h % 12;
-        return 0x40 | (pm << 5) | bcd(h12);
-      }
+        return bcd(c.min);
+      case 0x02:
+        return this.hourReg(c.hour);
       case 0x03:
-        return d.getUTCDay() + 1;
+        return this.dow;
       case 0x04:
-        return bcd(d.getUTCDate());
+        return bcd(c.date);
       case 0x05:
-        return bcd(d.getUTCMonth() + 1) | (d.getUTCFullYear() >= 2100 ? 0x80 : 0);
+        return bcd(c.month) | (c.year >= 100 ? 0x80 : 0);
       case 0x06:
-        return bcd(d.getUTCFullYear() % 100);
+        return bcd(c.year % 100);
       case 0x11:
         return Math.floor(clamp(num(this.lastCtx?.props.tempC, 25), -40, 85)) & 0xff;
       case 0x12: {
@@ -147,41 +212,42 @@ export class Ds3231Device extends I2cRegisterDevice {
   }
 
   protected writeReg(reg: number, value: number): void {
-    if (reg <= 0x06) {
-      const d = this.nowDate();
-      const f = {
-        sec: d.getUTCSeconds(),
-        min: d.getUTCMinutes(),
-        hour: d.getUTCHours(),
-        date: d.getUTCDate(),
-        month: d.getUTCMonth() + 1,
-        year: d.getUTCFullYear() - 2000,
-      };
-      if (reg === 0x00) f.sec = Math.min(59, unbcd(value & 0x7f));
-      else if (reg === 0x01) f.min = Math.min(59, unbcd(value & 0x7f));
-      else if (reg === 0x02) {
-        if (value & 0x40) {
-          this.hour12 = true;
-          const h12 = unbcd(value & 0x1f) % 12;
-          f.hour = h12 + (value & 0x20 ? 12 : 0);
-        } else {
-          this.hour12 = false;
-          f.hour = Math.min(23, unbcd(value & 0x3f));
-        }
-      } else if (reg === 0x04) f.date = Math.max(1, Math.min(31, unbcd(value & 0x3f)));
-      else if (reg === 0x05) f.month = Math.max(1, Math.min(12, unbcd(value & 0x1f)));
-      else if (reg === 0x06) f.year = Math.min(99, unbcd(value));
-      this.setFromFields(f);
-      // Note: the oscillator-stop flag (status.OSF) is NOT cleared by setting the time; firmware must clear it.
-      return;
+    const c = this.clk;
+    switch (reg) {
+      case 0x00:
+        c.sec = Math.min(59, unbcd(value & 0x7f));
+        this.anchor = this.now; // writing seconds resets the countdown chain
+        return;
+      case 0x01:
+        c.min = Math.min(59, unbcd(value & 0x7f));
+        return;
+      case 0x02:
+        this.hour12 = (value & 0x40) !== 0;
+        c.hour = this.hour12 ? (unbcd(value & 0x1f) % 12) + (value & 0x20 ? 12 : 0) : Math.min(23, unbcd(value & 0x3f));
+        return;
+      case 0x03:
+        this.dow = Math.max(1, value & 0x07);
+        return;
+      case 0x04:
+        c.date = Math.max(1, Math.min(31, unbcd(value & 0x3f)));
+        return;
+      case 0x05:
+        c.month = Math.max(1, Math.min(12, unbcd(value & 0x1f)));
+        return;
+      case 0x06:
+        c.year = Math.min(99, unbcd(value));
+        return;
+      // Note: setting the time does NOT clear the oscillator-stop flag (status.OSF); firmware must clear it.
+      case 0x0e:
+        this.regs[0x0e] = value & ~0x20; // CONV: the temperature conversion completes at once
+        return;
+      case 0x0f:
+        // OSF / A2F / A1F can only be cleared (write 0); EN32kHz is writable; BSY is read-only
+        this.regs[0x0f] = (this.regs[0x0f]! & value & 0x83) | (this.regs[0x0f]! & 0x74) | (value & 0x08);
+        return;
+      default:
+        if (reg < this.regs.length && reg !== 0x11 && reg !== 0x12) this.regs[reg] = value;
     }
-    if (reg === 0x0f) {
-      // OSF / A2F / A1F can be cleared by writing 0; EN32kHz is writable; BSY read-only
-      const clearable = 0x83;
-      this.regs[0x0f] = ((this.regs[0x0f]! & clearable & value) | (this.regs[0x0f]! & ~clearable & 0xff) | (value & 0x08)) & 0xff;
-      return;
-    }
-    if (reg < this.regs.length && reg !== 0x11 && reg !== 0x12) this.regs[reg] = value;
   }
 }
 
@@ -455,6 +521,8 @@ export class Lm75Device extends I2cDevice {
   private thyst = 75;
   private tos = 80;
   private osLatched = false;
+  /** interrupt mode: after an over-temperature event the next one is the fall below THYST, and vice versa */
+  private waitLow = false;
   private tempC = 25;
   private rdIdx = 0;
   private wrBuf: number[] = [];
@@ -474,6 +542,7 @@ export class Lm75Device extends I2cDevice {
     this.thyst = 75;
     this.tos = 80;
     this.osLatched = false;
+    this.waitLow = false;
   }
 
   private shutdown(): boolean {
@@ -484,8 +553,13 @@ export class Lm75Device extends I2cDevice {
     if (this.shutdown()) return;
     this.tempC = clamp(num(ctx.props.tempC, 25), -55, 125);
     const interrupt = (this.config & 2) !== 0;
-    if (this.tempC > this.tos) this.osLatched = true;
-    else if (!interrupt && this.tempC < this.thyst) this.osLatched = false;
+    if (!interrupt) {
+      if (this.tempC > this.tos) this.osLatched = true;
+      else if (this.tempC < this.thyst) this.osLatched = false;
+    } else if (this.waitLow ? this.tempC < this.thyst : this.tempC > this.tos) {
+      this.osLatched = true;
+      this.waitLow = !this.waitLow;
+    }
   }
 
   private reg16(reg: number): number {
@@ -526,10 +600,10 @@ export class Lm75Device extends I2cDevice {
   }
 
   protected i2cRead(): number {
+    if ((this.config & 2) !== 0) this.osLatched = false; // interrupt mode: any register read releases O.S.
     if (this.ptr === 1) return this.config;
     const v = this.reg16(this.ptr);
     const b = this.rdIdx++ % 2 === 0 ? v >> 8 : v & 0xff;
-    if (this.ptr === 0 && (this.config & 2) !== 0) this.osLatched = false; // interrupt mode clears on read
     return b & 0xff;
   }
 

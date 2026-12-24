@@ -90,7 +90,7 @@ describe('MCU register maps (Register Inspector data)', () => {
     expect(byName(map, 'x0 zero')!.value).toBe(0);
     expect(byName(map, 'GPIO_DIR')!.addr).toBe(0x40000000);
     expect(byName(map, 'GPIO_DIR')!.value).toBe(tel.gpioDir >>> 0);
-    expect(map.filter((r) => r.name.startsWith('PWM_DUTY'))).toHaveLength(16);
+    expect(map.filter((r) => r.name.startsWith('PWM_DUTY'))).toHaveLength(32);
     expect(map.filter((r) => r.name.startsWith('ADC_CH'))).toHaveLength(6);
   });
 

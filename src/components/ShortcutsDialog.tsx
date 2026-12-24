@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import { useReturnFocus } from './useReturnFocus';
 
 interface ShortcutsDialogProps {
   open: boolean;
@@ -8,6 +9,7 @@ interface ShortcutsDialogProps {
 
 export function ShortcutsDialog({ open, onClose }: ShortcutsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  useReturnFocus(open);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -47,7 +49,7 @@ export function ShortcutsDialog({ open, onClose }: ShortcutsDialogProps) {
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby="shortcuts-dialog-title"
+      aria-labelledby="shortcuts-dialog-title" aria-modal="true"
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={() => {
         if (dialogRef.current) dialogRef.current.returnValue = '';

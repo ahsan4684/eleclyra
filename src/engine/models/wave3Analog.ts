@@ -14,6 +14,8 @@ interface Io {
   res(a: string, b: string, ohms: number): void;
   /** Thevenin source from the reference node */
   drive(pin: string, volts: number, ohms: number): void;
+  /** negative regulator output: the current it sinks leaves through `input` */
+  regulate(pin: string, input: string, volts: number, ohms: number): void;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -305,13 +307,13 @@ for (const [id, volts] of [['reg_7905', 5], ['reg_7912', 12], ['reg_7915', 15]] 
   MODELS[id] = (io) => {
     io.res('in', 'gnd', 5000);
     // follows IN + 2 V until there is enough headroom to hold the rated negative voltage
-    io.drive('out', clamp(io.rel('in') + 2, -volts, 0), 0.1);
+    io.regulate('out', 'in', clamp(io.rel('in') + 2, -volts, 0), 0.1);
   };
 }
 MODELS.reg_lm337 = (io) => {
   const input = io.v('in');
   io.res('in', 'adj', 100_000);
-  io.drive('out', Math.min(0, Math.max(io.v('adj') - 1.25, input + 2)), 0.1);
+  io.regulate('out', 'in', Math.min(0, Math.max(io.v('adj') - 1.25, input + 2)), 0.1);
 };
 MODELS.motor_bldc = (io) => {
   const half = Math.max(0.1, io.num('phaseOhms', 2));
@@ -354,6 +356,21 @@ export function stampWave3Device(comp: PlacedComponent, deviceId: string, env: S
       if (idx < 0) return;
       sys.addMatrix(idx, idx, 1 / ohms);
       sys.addRhs(idx, (v('gnd') + volts) / ohms);
+    },
+    regulate: (pin, input, volts, ohms) => {
+      const src = v('gnd') + volts;
+      const o = n(pin) > 0 ? matIdx(n(pin)) : -1;
+      const i = n(input) > 0 ? matIdx(n(input)) : -1;
+      if (o >= 0) {
+        sys.addMatrix(o, o, 1 / ohms);
+        sys.addRhs(o, src / ohms);
+      }
+      // Always mirrored into the input: deciding from the last iterate's voltages made the
+      // solver flip between two states in dropout and never settle.
+      if (i >= 0) {
+        if (o >= 0) sys.addMatrix(i, o, -1 / ohms);
+        sys.addRhs(i, -src / ohms);
+      }
     },
   };
   const supply = n('vcc') > 0 ? 'vcc' : 'vdd';

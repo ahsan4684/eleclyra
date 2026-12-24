@@ -1,4 +1,5 @@
 import type { LogicValue, PropValue } from '../types.ts';
+import type { DeviceDisplay } from './display.ts';
 
 /**
  * Everything a protocol-level device sees when it is evaluated. The digital engine evaluates every builtin
@@ -27,6 +28,8 @@ export interface ProtocolDevice {
   readonly intrinsicPullupPins: readonly string[];
   /** Evaluate at `ctx.t` and return the level driven on each bus pin: '0', '1' or 'Z' (released) */
   evaluate(ctx: ProtocolContext): Record<string, LogicValue>;
+  /** Display parts only: the picture currently shown */
+  display?(): DeviceDisplay;
 }
 
 /** Minimum supply for a part to run (POR threshold); below this it forgets volatile state and is silent. */

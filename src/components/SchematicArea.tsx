@@ -18,9 +18,7 @@ export const SchematicArea = forwardRef<SchematicAreaHandle>(function SchematicA
   const viewportRef = useRef<SchematicViewport | null>(null);
   const activePresetId = useCircuitStore((s) => s.activePresetId);
   const tool = useCircuitStore((s) => s.tool);
-  const placingType = useCircuitStore((s) => s.placingType);
   const viewMode = useCircuitStore((s) => s.viewMode);
-  const dmmStep = useCircuitStore((s) => s.dmmStep);
 
   // Stop the 2D render loop while the 3D view is showing (camera/interaction state is preserved)
   useEffect(() => {
@@ -96,7 +94,7 @@ export const SchematicArea = forwardRef<SchematicAreaHandle>(function SchematicA
 
   return (
     <div
-      className={`absolute inset-0 z-0 overflow-hidden bg-[#05080f] ${viewMode === '3d' ? 'pointer-events-none invisible' : ''}`}
+      className={`absolute inset-0 z-0 overflow-clip bg-[#05080f] ${viewMode === '3d' ? 'pointer-events-none invisible' : ''}`}
       aria-hidden={viewMode === '3d'}
     >
       <canvas
@@ -105,27 +103,6 @@ export const SchematicArea = forwardRef<SchematicAreaHandle>(function SchematicA
         aria-label="Schematic Circuit Viewport"
         className={`block h-full w-full outline-none ${cursorClass}`}
       />
-
-      {tool === 'dmm' && (
-        <div className="pointer-events-none absolute top-16 left-1/2 z-20 -translate-x-1/2 rounded-full border border-amber-400/50 bg-slate-950/90 px-3.5 py-1 text-[11px] font-medium text-amber-200 shadow-lg">
-          {dmmStep === 'red'
-            ? 'DMM: click a pin or wire for the RED lead · Esc to cancel'
-            : 'DMM: now click a pin or wire for the BLACK (COM) lead · Esc to stop'}
-        </div>
-      )}
-
-      {/* Mode Hint Banner */}
-      {(tool === 'place' || tool === 'probe' || tool === 'wire' || tool === 'pan') && (
-        <div className="pointer-events-none absolute top-16 left-1/2 z-20 -translate-x-1/2 rounded-full border border-cyan-400/40 bg-slate-950/90 px-3.5 py-1 text-[11px] font-medium text-cyan-200 shadow-lg">
-          {tool === 'place' && placingType
-            ? `Click canvas to place ${placingType.toUpperCase()} · Press R to rotate · Right-click or Esc to finish`
-            : tool === 'probe'
-              ? 'Click any component pin or wire to attach the Oscilloscope probe'
-              : tool === 'pan'
-                ? 'Drag anywhere to pan infinite canvas · Scroll to zoom · Press V for Select'
-                : 'Click any pin or grid point to start wiring · Right-click or Esc to cancel'}
-        </div>
-      )}
     </div>
   );
 });

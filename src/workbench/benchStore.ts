@@ -1,5 +1,6 @@
 /** UI state of the workbench: the document with undo / redo, autosaved to localStorage. */
 import { create } from 'zustand';
+import { keepBackup, reportSave } from '../store/storageStatus.ts';
 import { addBoard, type OpResult } from './model.ts';
 import { parseBench, serializeBench } from './serialize.ts';
 import { type BenchDoc, emptyBenchDoc } from './types.ts';
@@ -18,6 +19,7 @@ function restore(): BenchDoc {
     if (raw) {
       const parsed = parseBench(raw);
       if ('doc' in parsed) return parsed.doc;
+      keepBackup(localStorage, STORAGE_KEY, raw);
     }
   } catch {
     // storage unavailable
@@ -28,8 +30,10 @@ function restore(): BenchDoc {
 function persist(doc: BenchDoc): void {
   try {
     localStorage.setItem(STORAGE_KEY, serializeBench(doc));
+    reportSave('bench', true);
   } catch {
     // storage unavailable or full: the bench just will not survive a reload
+    reportSave('bench', false);
   }
 }
 

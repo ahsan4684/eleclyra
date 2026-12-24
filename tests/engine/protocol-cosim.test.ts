@@ -83,7 +83,8 @@ describe('I2C converter lab: digital → analog → digital through the solver',
 });
 
 describe('1-Wire + SPI lab firmware ↔ DS18B20 / MAX6675 / MCP3008', () => {
-  const lines = (uart: string, prefix: string) => uart.split('\n').filter((l) => l.startsWith(prefix));
+  // finished lines only: the run can stop while the last line is still being printed
+  const lines = (uart: string, prefix: string) => uart.split('\n').slice(0, -1).filter((l) => l.startsWith(prefix));
 
   it('reads a CRC-checked DS18B20, a MAX6675 and an MCP3008 over real timing', () => {
     const doc = buildProtocolLab('ow-spi', oneWireSpiLabParts());

@@ -2,7 +2,7 @@
 
 This is an audit of the library against the top-level families a distributor (DigiKey / Mouser) uses.
 It is **not** every part in the world. Distributors list millions of orderable numbers; this library has
-786 curated named parts, 147 named devices with their own pinout, and about 11,700 searchable entries
+890 curated named parts, 147 named devices with their own pinout, and about 11,700 searchable entries
 (most of them generated passive values). Anything not listed under "gaps" may still be missing.
 
 ## Fidelity levels

@@ -10,8 +10,8 @@
  *    string-to-code and delete network / storage / loader APIs from the global *and its prototype
  *    chain*.
  *
- * Neither layer isolates scripts from the builtins they share with the simulator (a script can
- * modify `Array.prototype`). See SECURITY.md.
+ * Neither layer isolates scripts from the builtins they share with the simulator: a script can
+ * modify `Array.prototype`, and that lasts until the next compile restores it. See SECURITY.md.
  */
 
 type G = Record<string | symbol, any>;
@@ -19,6 +19,13 @@ type G = Record<string | symbol, any>;
 export interface LockedRealm {
   /** Builds a function from vetted source. The only remaining dynamic-code entry point. */
   compile(params: readonly string[], body: string): (...args: any[]) => unknown;
+  /**
+   * Undoes any change scripts made to the shared builtins. Must run before script source is
+   * checked or compiled: the checks and the compiler wrapper call those builtins, so a script that
+   * replaced `Array.prototype.join` or `RegExp.prototype.test` could otherwise smuggle `import()`
+   * into the next compile. Throws (fail closed) if something was made impossible to undo.
+   */
+  restore(): void;
   /** Names that were actually removed/neutralised (for tests / diagnostics). */
   neutralised: string[];
 }
@@ -92,7 +99,68 @@ export const REALM_REMOVED_GLOBALS: readonly string[] = [
   'FontFace',
   'Notification',
   'createImageBitmap',
+  'fetchLater',
+  'cookieStore',
 ];
+
+/** Records the builtins as they are now and returns a function that puts them back. */
+function snapshotIntrinsics(g: G, F: FunctionConstructor): () => void {
+  // Captured now, and only index loops / null-prototype records below: nothing a script can
+  // replace is consulted while restoring.
+  const { ownKeys, getOwnPropertyDescriptor, defineProperty, deleteProperty, getPrototypeOf, setPrototypeOf } = Reflect;
+  const create = Object.create;
+  const Err = Error;
+
+  const roots = F(
+    '"use strict"; return [Function.prototype,' +
+      ' Object.getPrototypeOf([][Symbol.iterator]()),' +
+      ' Object.getPrototypeOf(""[Symbol.iterator]()),' +
+      ' Object.getPrototypeOf(new Map()[Symbol.iterator]()),' +
+      ' Object.getPrototypeOf(new Set()[Symbol.iterator]()),' +
+      ' Object.getPrototypeOf(/a/[Symbol.matchAll]("")),' +
+      ' Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())),' +
+      ' Object.getPrototypeOf(function* () {}),' +
+      ' Object.getPrototypeOf(function* () {}).prototype,' +
+      ' Object.getPrototypeOf(Int8Array),' +
+      ' Object.getPrototypeOf(Int8Array).prototype];',
+  )() as object[];
+  for (const name of [...SCRIPT_ALLOWED_GLOBALS, 'Promise', 'Proxy']) {
+    const value = g[name] as { prototype?: unknown } | undefined;
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) continue;
+    roots.push(value as object);
+    if (typeof value.prototype === 'object' && value.prototype !== null) roots.push(value.prototype);
+  }
+
+  const saved = roots.map((target) => {
+    const keys = ownKeys(target);
+    const known = create(null) as Record<string | symbol, boolean>;
+    const descriptors = keys.map((key) => {
+      known[key] = true;
+      const d = getOwnPropertyDescriptor(target, key)!;
+      setPrototypeOf(d, null); // `Object.prototype.get = ...` must not leak into it
+      return d;
+    });
+    return { target, proto: getPrototypeOf(target), keys, known, descriptors };
+  });
+
+  return () => {
+    let intact = true;
+    for (let i = 0; i < saved.length; i++) {
+      const { target, proto, keys, known, descriptors } = saved[i]!;
+      if (getPrototypeOf(target) !== proto && !setPrototypeOf(target, proto)) intact = false;
+      const current = ownKeys(target);
+      for (let k = 0; k < current.length; k++) {
+        if (known[current[k]!] !== true && !deleteProperty(target, current[k]!)) intact = false;
+      }
+      for (let k = 0; k < keys.length; k++) {
+        if (!defineProperty(target, keys[k]!, descriptors[k]!)) intact = false;
+      }
+    }
+    if (!intact) {
+      throw new Err('A script permanently altered JavaScript builtins; reload the page to run scripts again.');
+    }
+  };
+}
 
 const cache = new WeakMap<object, LockedRealm>();
 
@@ -156,8 +224,13 @@ export function lockdownRealm(g: G): LockedRealm {
     lock(timer, wrapped);
   }
 
+  const restore = snapshotIntrinsics(g, F);
   const realm: LockedRealm = {
-    compile: (params, body) => compileScoped(F, params, body),
+    compile: (params, body) => {
+      restore();
+      return compileScoped(F, params, body);
+    },
+    restore,
     neutralised,
   };
   cache.set(g, realm);

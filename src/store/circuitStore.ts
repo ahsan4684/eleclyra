@@ -1,6 +1,12 @@
+import { attachDebugger } from '../debugger/store.ts';
 import { create } from 'zustand';
+import { keepBackup, reportSave } from './storageStatus.ts';
 import { applyDmmProbe, moveDmmRedLeadToJack } from '../canvas/dmmProbe.ts';
 import type { SimRenderData } from '../canvas/renderer.ts';
+import { getComponentBounds, remapWires, snapPoint } from '../canvas/router.ts';
+import { disableScripts, protectLocalIcs } from '../share/sharedSafety.ts';
+import { askToRunScripts, hasUnknownScripts, scriptsOf, trustScripts } from '../share/scriptTrust.ts';
+import { parseCircuitFile } from '../types/circuit.ts';
 import type { ViewportTool } from '../canvas/SchematicViewport.ts';
 import { autoDetectChannelMapping } from '../engine/analyzer/protocolDecoder.ts';
 import { getAllWorldPins, getComponentDef, getWorldPinPosition } from '../engine/catalog.ts';
@@ -9,6 +15,8 @@ import type { CustomIcDefinition } from '../engine/customIc/types.ts';
 import { isMcuComponentType } from '../engine/mcu/registry.ts';
 import type { FirmwareBinaryPayload } from '../engine/mcu/virtualMcu.ts';
 import { PRESET_CIRCUITS } from '../engine/presets.ts';
+import { isPointOnSegment } from '../engine/netlist.ts';
+import { LIMITS } from '../security/limits.ts';
 import { isValidWorkerOutMessage } from '../security/workerMessages.ts';
 import type {
   CircuitDocument,
@@ -24,6 +32,7 @@ import type {
   Point,
   ProbeSampleFrame,
   PropValue,
+  WireSegment,
 } from '../engine/types.ts';
 import type { SerializedSimSnapshot, WorkerInMessage, WorkerOutMessage } from '../engine/worker/protocol.ts';
 
@@ -203,6 +212,80 @@ function nextComponentLabel(type: ComponentType, existing: PlacedComponent[]): s
   return `${p}${idx}`;
 }
 
+export type RightTab = 'inspector' | 'code' | 'ai' | 'regs';
+
+/** Parts and the wires between them, as duplicated or copied */
+export interface CircuitClip {
+  components: PlacedComponent[];
+  wires: WireSegment[];
+  customIcs?: CircuitDocument['customIcs'];
+}
+
+/**
+ * The selected parts, the selected wires, and every wire that only links selected parts
+ * (directly or through junctions on other such wires).
+ */
+function collectClip(doc: CircuitDocument, compIds: string[], wireIds: string[]): CircuitClip {
+  const sel = new Set(compIds);
+  const selPins = new Set<string>();
+  const otherPins = new Set<string>();
+  for (const c of doc.components) {
+    for (const p of getAllWorldPins(c, doc.customIcs)) (sel.has(c.id) ? selPins : otherPins).add(`${p.x},${p.y}`);
+  }
+  const taken = new Set(wireIds);
+  let grew = sel.size > 0;
+  while (grew) {
+    grew = false;
+    for (const w of doc.wires) {
+      if (taken.has(w.id) || w.points.length < 2) continue;
+      const linked = [w.points[0]!, w.points[w.points.length - 1]!].every((end) => {
+        const key = `${end.x},${end.y}`;
+        if (selPins.has(key)) return true;
+        if (otherPins.has(key)) return false;
+        return doc.wires.some(
+          (o) => taken.has(o.id) && o.points.some((a, i) => i > 0 && isPointOnSegment(end, o.points[i - 1]!, a)),
+        );
+      });
+      if (linked) {
+        taken.add(w.id);
+        grew = true;
+      }
+    }
+  }
+  return structuredClone({
+    components: doc.components.filter((c) => sel.has(c.id)),
+    wires: doc.wires.filter((w) => taken.has(w.id)),
+    customIcs: doc.customIcs,
+  });
+}
+
+/** Nearest offset at which pasted parts and wires connect to nothing already on the board */
+function freeOffset(doc: CircuitDocument, clip: CircuitClip): Point {
+  const customIcs = { ...doc.customIcs, ...clip.customIcs };
+  const pinsOf = (comps: PlacedComponent[]) => comps.flatMap((c) => getAllWorldPins(c, customIcs));
+  const pins = pinsOf(doc.components);
+  const clipPins = pinsOf(clip.components);
+  const touches = (points: Point[], wires: WireSegment[]) =>
+    points.some((p) => wires.some((w) => w.points.some((b, i) => i > 0 && isPointOnSegment(p, w.points[i - 1]!, b))));
+  const collides = (dx: number, dy: number) => {
+    const shift = (p: Point) => ({ x: p.x + dx, y: p.y + dy });
+    const newPins = clipPins.map(shift);
+    const newWires = clip.wires.map((w) => ({ ...w, points: w.points.map(shift) }));
+    const newEnds = newWires.flatMap((w) => [w.points[0]!, w.points[w.points.length - 1]!]);
+    const ends = doc.wires.flatMap((w) => [w.points[0]!, w.points[w.points.length - 1]!]);
+    return (
+      newPins.some((a) => pins.some((b) => a.x === b.x && a.y === b.y)) ||
+      touches([...newPins, ...newEnds], doc.wires) ||
+      touches([...pins, ...ends], newWires)
+    );
+  };
+  for (let k = 0; k < 40; k++) {
+    if (!collides(40, 40 + 40 * k)) return { x: 40, y: 40 + 40 * k };
+    if (k > 0 && !collides(40 + 40 * k, 40)) return { x: 40 + 40 * k, y: 40 };
+  }
+  return { x: 40, y: 40 };
+}
+
 export interface CircuitStoreState {
   document: CircuitDocument;
   activePresetId: string;
@@ -230,6 +313,17 @@ export interface CircuitStoreState {
 
   showCodeStudio: boolean;
   showAiAssistant: boolean;
+  /** Which tab of the right-hand dock is in front (Inspector, Code, AI and Regs share one slot) */
+  rightTab: RightTab;
+  /** Below 1024px the right dock is a drawer / bottom sheet that has to be opened */
+  rightDrawerOpen: boolean;
+  /** Component library visible (a drawer below 1024px) */
+  showPalette: boolean;
+  setRightTab: (tab: RightTab) => void;
+  setRightDrawerOpen: (open: boolean) => void;
+  setShowPalette: (open: boolean) => void;
+  /** Toolbar/keyboard toggle: opens the panel, brings it to the front, or closes it if it already is */
+  togglePanel: (panel: Exclude<RightTab, 'inspector'>) => void;
   showCustomIcStudio: boolean;
   editingCustomIcId: string | null;
   customIcLibrary: CustomIcDefinition[];
@@ -280,7 +374,10 @@ export interface CircuitStoreState {
   stepOnce: () => void;
   resetSim: () => void;
   loadPreset: (presetId: string) => void;
-  importDocument: (doc: CircuitDocument) => void;
+  /** Asks before running unknown scripts and never overwrites a different local chip with the same id */
+  importDocument: (doc: CircuitDocument, opts?: { scriptsApproved?: boolean }) => void;
+  /** For chips read from a file (same protections); returns the id it was stored under */
+  importCustomIc: (ic: CustomIcDefinition) => string;
 
   setShowCustomIcStudio: (open: boolean, editingCustomIcId?: string | null) => void;
   registerCustomIc: (ic: CustomIcDefinition) => void;
@@ -296,6 +393,9 @@ export interface CircuitStoreState {
   moveComponents: (moves: Array<{ id: string; x: number; y: number }>, commitHistory: boolean) => void;
   rotateSelected: () => void;
   duplicateSelected: () => void;
+  clipboard: CircuitClip | null;
+  copySelected: () => void;
+  pasteClipboard: () => void;
   deleteSelected: () => void;
   addWire: (points: Point[]) => void;
   updateComponentProp: (compId: string, key: string, value: PropValue, resetSimState?: boolean) => void;
@@ -304,6 +404,7 @@ export interface CircuitStoreState {
   flashMcuCode: (compId: string, code: string, mode: 'c' | 'asm') => void;
   flashMcuBinary: (compId: string, firmware: FirmwareBinaryPayload) => void;
   compileFpgaCode: (compId: string, verilog: string) => void;
+  sendSerial: (compId: string, text: string) => void;
   setCompilerEndpoint: (url: string) => void;
 
   attachProbe: (channelIdx: number, targetKey: string) => void;
@@ -340,6 +441,11 @@ function readHideStartupDemos(): boolean {
 
 const VIEW_MODE_STORAGE_KEY = 'eleclyra.viewMode';
 
+/** True when the window is narrower than `px` (false outside a browser, e.g. unit tests) */
+function isNarrowerThan(px: number): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < px;
+}
+
 function readStoredViewMode(): '2d' | '3d' {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -374,7 +480,8 @@ function loadStoredCustomIcs(): CustomIcDefinition[] {
         try {
           out.push(parseCustomIcFile(JSON.stringify(item)));
         } catch {
-          // Ignore corrupted entry
+          // skip the corrupted entry, but keep the text: the next save would drop it
+          keepBackup(window.localStorage, CUSTOM_ICS_STORAGE_KEY, raw);
         }
       }
       return out;
@@ -389,14 +496,82 @@ function persistCustomIcs(list: CustomIcDefinition[]): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(CUSTOM_ICS_STORAGE_KEY, JSON.stringify(list));
+      reportSave('parts', true);
     }
   } catch {
-    // Ignore quota/storage errors
+    reportSave('parts', false);
   }
 }
 
+const AUTOSAVE_KEY = 'eleclyra.autosave.v1';
+const AUTOSAVE_DELAY_MS = 500;
+/** Bigger documents (large firmware images) are not autosaved: localStorage holds only a few MB */
+const AUTOSAVE_MAX_CHARS = 2_000_000;
+
+interface Autosave {
+  document: CircuitDocument;
+  presetId: string;
+  speed: number | null;
+}
+
+function readAutosave(): Autosave | null {
+  let raw: string | null = null;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    raw = window.localStorage.getItem(AUTOSAVE_KEY);
+    if (!raw || raw.length > AUTOSAVE_MAX_CHARS) return null;
+    const { document } = parseCircuitFile(raw);
+    const extra = JSON.parse(raw) as { activePresetId?: unknown; speed?: unknown };
+    const speed = Number(extra.speed);
+    return {
+      document,
+      presetId: PRESET_CIRCUITS.find((p) => p.id === extra.activePresetId)?.id ?? 'custom',
+      speed: Number.isFinite(speed) && speed > 0 && speed <= 100 ? speed : null,
+    };
+  } catch {
+    // corrupted or unreadable: set it aside and start from the default demo
+    if (raw) keepBackup(window.localStorage, AUTOSAVE_KEY, raw);
+    return null;
+  }
+}
+
+/** Keeps the last good save when the document is too big, unreadable or over quota */
+function writeAutosave(doc: CircuitDocument, activePresetId: string, speed: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const json = JSON.stringify({
+      schema: 'eleclyra.circuit.v1',
+      version: 1,
+      name: doc.name,
+      components: doc.components,
+      wires: doc.wires,
+      probes: doc.probes,
+      customIcs: doc.customIcs,
+      activePresetId,
+      speed,
+    });
+    if (json.length > AUTOSAVE_MAX_CHARS) return reportSave('circuit', false);
+    const check = parseCircuitFile(json).document;
+    if (check.components.length !== doc.components.length || check.wires.length !== doc.wires.length) {
+      return reportSave('circuit', false);
+    }
+    window.localStorage.setItem(AUTOSAVE_KEY, json);
+    reportSave('circuit', true);
+  } catch {
+    // quota exceeded or storage blocked
+    reportSave('circuit', false);
+  }
+}
+
+/** Tells the canvas to drop a half-drawn wire (tool changed, or the board under it did) */
+function cancelDraftWire(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent?.(new Event('eleclyra:cancel-draft'));
+}
+
 const initialPreset = PRESET_CIRCUITS[0]!;
-const initialDoc = structuredClone(initialPreset.document);
+const restored = readAutosave();
+const initialDoc = restored?.document ?? structuredClone(initialPreset.document);
+const initialProg = initialDoc.components.find((c) => isMcuComponentType(c.type) || c.type === 'fpga');
 
 function applySnapshotToStore(
   snap: SerializedSimSnapshot,
@@ -475,8 +650,25 @@ function applySnapshotToStore(
 }
 
 export const useCircuitStore = create<CircuitStoreState>((set, get) => {
+  // Every demo / file / blank load starts a new "project"; history entries remember theirs
+  const snapshotMeta = new WeakMap<CircuitDocument, { project: number; presetId: string; speed: number }>();
+  let projectSeq = 0;
+  let activeProject = 0;
+  /** Last typed/dragged property, so one burst of typing is one undo step */
+  let lastEdit: { key: string; at: number; doc: CircuitDocument } | null = null;
+  /** Document as it was when the current drag started */
+  let dragBase: { base: CircuitDocument; last: CircuitDocument } | null = null;
+  /** Pivot of the last group rotation, so that four turns return to the start */
+  let groupPivot: { doc: CircuitDocument; ids: string; center: Point } | null = null;
+
+  const snapshot = (doc: CircuitDocument): CircuitDocument => {
+    const copy = structuredClone(doc);
+    snapshotMeta.set(copy, { project: activeProject, presetId: get().activePresetId, speed: get().speed });
+    return copy;
+  };
+
   const pushUndo = (doc: CircuitDocument): CircuitDocument[] => {
-    const stack = [...get().undoStack, structuredClone(doc)];
+    const stack = [...get().undoStack, snapshot(doc)];
     if (stack.length > 40) stack.shift();
     return stack;
   };
@@ -485,9 +677,89 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     postWorker({ type: 'load_circuit', document: doc, resetState });
   };
 
+  /** History entry for an inspector edit or a canvas toggle; repeated typing on one field coalesces */
+  const recordEdit = (key: string | null, nextDoc: CircuitDocument) => {
+    const st = get();
+    const now = Date.now();
+    const merge = key !== null && lastEdit?.key === key && lastEdit.doc === st.document && now - lastEdit.at < 1000;
+    if (!merge) set({ undoStack: pushUndo(st.document), redoStack: [] });
+    lastEdit = key === null ? null : { key, at: now, doc: nextDoc };
+  };
+
+  /** Makes a history entry current. Probes are view settings, so they survive undo within one project. */
+  const restore = (target: CircuitDocument, stacks: Pick<CircuitStoreState, 'undoStack' | 'redoStack'>) => {
+    const st = get();
+    const meta = snapshotMeta.get(target);
+    const crossing = meta !== undefined && meta.project !== activeProject;
+    const doc = crossing ? target : { ...target, probes: st.document.probes };
+    const validComps = new Set(doc.components.map((c) => c.id));
+    const validWires = new Set(doc.wires.map((w) => w.id));
+    cancelDraftWire();
+    lastEdit = null;
+    set({
+      ...stacks,
+      document: doc,
+      selectedCompIds: st.selectedCompIds.filter((id) => validComps.has(id)),
+      selectedWireIds: st.selectedWireIds.filter((id) => validWires.has(id)),
+    });
+    if (crossing) {
+      activeProject = meta.project;
+      scopeBufferRef.clear();
+      logicBufferRef.clear();
+      set({
+        activePresetId: meta.presetId,
+        speed: meta.speed,
+        logicChannels: [],
+        logicMapping: EMPTY_LOGIC_MAPPING,
+        logicMappingManual: false,
+      });
+      postWorker({ type: 'set_speed', speed: meta.speed });
+    }
+    syncDocToWorker(doc, crossing);
+  };
+
+  /** Adds a copy of `clip` beside what is there, as one undo step, and selects it */
+  const placeClip = (clip: CircuitClip) => {
+    if (clip.components.length === 0 && clip.wires.length === 0) return;
+    const st = get();
+    const offset = freeOffset(st.document, clip);
+    const undoStack = pushUndo(st.document);
+    const allComps = [...st.document.components];
+    const clones = clip.components.map((c) => {
+      const clone: PlacedComponent = {
+        ...structuredClone(c),
+        id: makeId(c.type),
+        label: nextComponentLabel(c.type, allComps),
+        x: c.x + offset.x,
+        y: c.y + offset.y,
+      };
+      allComps.push(clone);
+      return clone;
+    });
+    const wires = clip.wires.map((w) => ({
+      id: makeId('w'),
+      points: w.points.map((p) => ({ x: p.x + offset.x, y: p.y + offset.y })),
+    }));
+    const nextDoc: CircuitDocument = {
+      ...st.document,
+      components: allComps,
+      wires: [...st.document.wires, ...wires],
+      customIcs: clip.customIcs ? { ...clip.customIcs, ...st.document.customIcs } : st.document.customIcs,
+    };
+    set({
+      document: nextDoc,
+      undoStack,
+      redoStack: [],
+      selectedCompIds: clones.map((c) => c.id),
+      selectedWireIds: wires.map((w) => w.id),
+    });
+    syncDocToWorker(nextDoc, false);
+  };
+
   return {
+    clipboard: null,
     document: initialDoc,
-    activePresetId: initialPreset.id,
+    activePresetId: restored ? restored.presetId : initialPreset.id,
     undoStack: [],
     redoStack: [],
 
@@ -498,7 +770,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     placingPartLabel: null,
     dmmStep: 'red',
     dmmMeterId: null,
-    selectedCompIds: ['mcu1'],
+    selectedCompIds: [],
     selectedWireIds: [],
     activeProbeIndex: 0,
 
@@ -507,6 +779,9 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     showCodeStudio: false,
     showAiAssistant: false,
+    rightTab: 'inspector',
+    rightDrawerOpen: false,
+    showPalette: !isNarrowerThan(1024),
     showCustomIcStudio: false,
     editingCustomIcId: null,
     customIcLibrary: loadStoredCustomIcs(),
@@ -514,7 +789,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     showInstrumentsDock: false,
     activeInstrumentTab: 'oscilloscope',
     instrumentDockHeight: 'compact',
-    activeCodeTargetId: 'mcu1',
+    activeCodeTargetId: initialProg?.id ?? null,
     compilerEndpoint: readStoredCompilerEndpoint(),
 
     logicChannels: [],
@@ -523,7 +798,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     running: true,
     workerReady: false,
-    speed: initialPreset.recommendedSpeed,
+    speed: restored?.speed ?? initialPreset.recommendedSpeed,
     simTime: 0,
     stepCount: 0,
     stepsPerSec: 0,
@@ -543,6 +818,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       simWorker = new Worker(new URL('../engine/worker.ts', import.meta.url), {
         type: 'module',
       });
+      attachDebugger(simWorker, (running) => set(running ? { running } : { running, workerLoadPct: 0, stepsPerSec: 0 }));
       simWorker.onmessage = (event: MessageEvent<WorkerOutMessage>) => {
         const msg = event.data;
         // custom IC scripts share the worker realm, so never trust the shape of what comes back
@@ -572,7 +848,22 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       if (mode === '3d' && get().tool === 'dmm') set({ tool: 'select', dmmStep: 'red' });
     },
 
-    setShowRegisterInspector: (open) => set({ showRegisterInspector: open }),
+    setShowRegisterInspector: (open) =>
+      set(open ? { showRegisterInspector: true, rightTab: 'regs', rightDrawerOpen: true } : { showRegisterInspector: false }),
+
+    setRightTab: (tab) => set({ rightTab: tab, rightDrawerOpen: true }),
+    setRightDrawerOpen: (open) => set({ rightDrawerOpen: open }),
+    setShowPalette: (open) => set({ showPalette: open }),
+    togglePanel: (panel) => {
+      const st = get();
+      const isOpen =
+        panel === 'code' ? st.showCodeStudio : panel === 'ai' ? st.showAiAssistant : st.showRegisterInspector;
+      const inFront = st.rightTab === panel && (st.rightDrawerOpen || !isNarrowerThan(1024));
+      const open = !(isOpen && inFront);
+      if (panel === 'code') st.setShowCodeStudio(open);
+      else if (panel === 'ai') st.setShowAiAssistant(open);
+      else st.setShowRegisterInspector(open);
+    },
 
     setShowDemoLauncher: (open) => set({ showDemoLauncher: open }),
 
@@ -582,7 +873,10 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       placingCustomIcId = null,
       placingPresetProps = null,
       placingPartLabel = null,
-    ) => set({ tool, placingType, placingCustomIcId, placingPresetProps, placingPartLabel, dmmStep: 'red' }),
+    ) => {
+      cancelDraftWire();
+      set({ tool, placingType, placingCustomIcId, placingPresetProps, placingPartLabel, dmmStep: 'red' });
+    },
 
     probeDmm: (target) => {
       const st = get();
@@ -621,8 +915,19 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     setShowCustomIcStudio: (open, editingCustomIcId = null) =>
       set({ showCustomIcStudio: open, editingCustomIcId }),
 
+    importCustomIc: (ic) => {
+      const st = get();
+      let doc: CircuitDocument = { ...st.document, components: [], wires: [], customIcs: { [ic.id]: ic } };
+      if (hasUnknownScripts(doc, st.customIcLibrary, st.document) && !askToRunScripts(ic.name)) doc = disableScripts(doc);
+      const safe = Object.values(protectLocalIcs(doc, st.customIcLibrary).customIcs!)[0]!;
+      get().registerCustomIc(safe);
+      return safe.id;
+    },
+
     registerCustomIc: (ic) => {
       const st = get();
+      // versions already in the library stay trusted, so files saved with them reopen without a question
+      trustScripts(scriptsOf([ic, ...st.customIcLibrary]));
       const idx = st.customIcLibrary.findIndex((item) => item.id === ic.id);
       const nextLib =
         idx >= 0
@@ -647,6 +952,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     deleteCustomIc: (icId) => {
       const st = get();
+      trustScripts(scriptsOf(st.customIcLibrary));
       const nextLib = st.customIcLibrary.filter((ic) => ic.id !== icId);
       persistCustomIcs(nextLib);
       set({
@@ -734,19 +1040,20 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     selectItems: (compIds, wireIds) => {
       const st = get();
       let codeTarget = st.activeCodeTargetId;
-      let openIde = st.showCodeStudio;
+      let rightTab = st.rightTab;
       if (compIds.length === 1) {
         const comp = st.document.components.find((c) => c.id === compIds[0]);
-        if (comp && (isMcuComponentType(comp.type) || comp.type === 'fpga')) {
-          codeTarget = comp.id;
-          openIde = true;
-        }
+        const programmable = Boolean(comp && (isMcuComponentType(comp.type) || comp.type === 'fpga'));
+        // Picking a chip only re-targets Code/Regs; the Firmware button in the Inspector opens the editor.
+        if (comp && programmable) codeTarget = comp.id;
+        const newPick = st.selectedCompIds.length !== 1 || st.selectedCompIds[0] !== compIds[0];
+        if (comp && newPick && !programmable) rightTab = 'inspector';
       }
       set({
         selectedCompIds: compIds,
         selectedWireIds: wireIds,
         activeCodeTargetId: codeTarget,
-        showCodeStudio: openIde,
+        rightTab,
       });
     },
 
@@ -780,16 +1087,22 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       logicBufferRef.clear();
       const prog = doc.components.find((c) => isMcuComponentType(c.type) || c.type === 'fpga');
       const nextTab = preset.preferredInstrumentTab ?? 'oscilloscope';
+      // loading over the current circuit is undoable
+      const undoStack = pushUndo(get().document);
+      activeProject = ++projectSeq;
+      lastEdit = null;
+      cancelDraftWire();
       set({
         document: doc,
         activePresetId: presetId,
-        undoStack: [],
+        undoStack,
         redoStack: [],
-        selectedCompIds: prog ? [prog.id] : [],
+        selectedCompIds: [],
         selectedWireIds: [],
         activeCodeTargetId: prog ? prog.id : null,
-        showCodeStudio: prog ? true : get().showCodeStudio,
-        showInstrumentsDock: true,
+        rightDrawerOpen: false,
+        // on a phone the dock would cover most of the circuit the demo just loaded
+        showInstrumentsDock: !isNarrowerThan(768),
         activeInstrumentTab: nextTab,
         speed: preset.recommendedSpeed,
         simTime: 0,
@@ -804,8 +1117,14 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       syncDocToWorker(doc, true);
     },
 
-    importDocument: (doc) => {
-      const clean = structuredClone(doc);
+    importDocument: (doc, opts) => {
+      const before = get();
+      const allowed =
+        opts?.scriptsApproved ||
+        !hasUnknownScripts(doc, before.customIcLibrary, before.document) ||
+        askToRunScripts(doc.name);
+      if (allowed) trustScripts(scriptsOf([], doc));
+      const clean = structuredClone(protectLocalIcs(allowed ? doc : disableScripts(doc), before.customIcLibrary));
       scopeBufferRef.clear();
       logicBufferRef.clear();
 
@@ -822,13 +1141,17 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       }
 
       const prog = clean.components.find((c) => isMcuComponentType(c.type) || c.type === 'fpga');
+      const undoStack = pushUndo(st.document);
+      activeProject = ++projectSeq;
+      lastEdit = null;
+      cancelDraftWire();
       set({
         document: clean,
         customIcLibrary: nextLib,
         activePresetId: 'custom',
-        undoStack: [],
+        undoStack,
         redoStack: [],
-        selectedCompIds: prog ? [prog.id] : [],
+        selectedCompIds: [],
         selectedWireIds: [],
         activeCodeTargetId: prog ? prog.id : null,
         logicChannels: [],
@@ -898,7 +1221,6 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         selectedCompIds: [comp.id],
         selectedWireIds: [],
         activeCodeTargetId: isProg ? comp.id : st.activeCodeTargetId,
-        showCodeStudio: isProg ? true : st.showCodeStudio,
       });
       syncDocToWorker(nextDoc, false);
     },
@@ -906,48 +1228,23 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     moveComponents: (moves, commitHistory) => {
       const st = get();
       const undoStack = commitHistory ? pushUndo(st.document) : st.undoStack;
+      // Wires are re-attached from the board as it was when the drag began, so a part passing over a
+      // loose wire end never picks it up and the route does not collect a kink per mouse step
+      if (commitHistory || dragBase?.last !== st.document) dragBase = { base: st.document, last: st.document };
+      const base = dragBase.base;
       const moveMap = new Map(moves.map((m) => [m.id, m]));
 
-      // Track pin coordinate shifts so attached wire endpoints stretch cleanly
-      const pinShifts: Array<{ oldX: number; oldY: number; newX: number; newY: number }> = [];
       const nextComps = st.document.components.map((c) => {
         const m = moveMap.get(c.id);
-        if (!m || (m.x === c.x && m.y === c.y)) return c;
-        const oldPins = getAllWorldPins(c, st.document.customIcs);
-        const moved = { ...c, x: m.x, y: m.y };
-        const newPins = getAllWorldPins(moved, st.document.customIcs);
-        for (let i = 0; i < oldPins.length; i++) {
-          pinShifts.push({
-            oldX: oldPins[i]!.x,
-            oldY: oldPins[i]!.y,
-            newX: newPins[i]!.x,
-            newY: newPins[i]!.y,
-          });
-        }
-        return moved;
+        return !m || (m.x === c.x && m.y === c.y) ? c : { ...c, x: m.x, y: m.y };
       });
-
-      let nextWires = st.document.wires;
-      if (pinShifts.length > 0) {
-        nextWires = st.document.wires.map((w) => {
-          if (w.points.length < 2) return w;
-          let changed = false;
-          const pts = w.points.map((pt, idx) => {
-            if (idx !== 0 && idx !== w.points.length - 1) return pt;
-            const match = pinShifts.find((s) => s.oldX === pt.x && s.oldY === pt.y);
-            if (!match) return pt;
-            changed = true;
-            return { x: match.newX, y: match.newY };
-          });
-          return changed ? { ...w, points: pts } : w;
-        });
-      }
 
       const nextDoc: CircuitDocument = {
         ...st.document,
         components: nextComps,
-        wires: nextWires,
+        wires: remapWires(base.wires, base.components, nextComps, st.document.customIcs),
       };
+      dragBase.last = nextDoc;
       set({ document: nextDoc, undoStack, redoStack: commitHistory ? [] : st.redoStack });
       syncDocToWorker(nextDoc, false);
     },
@@ -956,50 +1253,72 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       const st = get();
       if (st.selectedCompIds.length === 0) return;
       const sel = new Set(st.selectedCompIds);
+      const picked = st.document.components.filter((c) => sel.has(c.id));
+      if (picked.length === 0) return;
       const undoStack = pushUndo(st.document);
-      const nextDoc: CircuitDocument = {
-        ...st.document,
-        components: st.document.components.map((c) =>
-          sel.has(c.id)
-            ? { ...c, rotation: (((c.rotation + 90) % 360) as 0 | 90 | 180 | 270) }
-            : c,
-        ),
-      };
+      const icMap = st.document.customIcs;
+
+      // One part turns in place; a selection turns as a group about its middle
+      const ids = [...sel].sort().join(',');
+      let center: Point = { x: picked[0]!.x, y: picked[0]!.y };
+      if (picked.length > 1) {
+        if (groupPivot?.doc === st.document && groupPivot.ids === ids) {
+          center = groupPivot.center;
+        } else {
+          const boxes = picked.map((c) => getComponentBounds(c, icMap));
+          center = snapPoint({
+            x: (Math.min(...boxes.map((b) => b.left)) + Math.max(...boxes.map((b) => b.right))) / 2,
+            y: (Math.min(...boxes.map((b) => b.top)) + Math.max(...boxes.map((b) => b.bottom))) / 2,
+          });
+        }
+      }
+      const turn = (p: Point): Point => ({ x: center.x - (p.y - center.y), y: center.y + (p.x - center.x) });
+      const components = st.document.components.map((c) =>
+        sel.has(c.id)
+          ? { ...c, ...turn(c), rotation: (((c.rotation + 90) % 360) as 0 | 90 | 180 | 270) }
+          : c,
+      );
+
+      // Wires lying wholly inside the selection turn with it; the others are re-attached
+      const pinSet = (comps: PlacedComponent[]) =>
+        new Set(comps.flatMap((c) => getAllWorldPins(c, icMap).map((p) => `${p.x},${p.y}`)));
+      const selPins = pinSet(picked);
+      const otherPins = pinSet(st.document.components.filter((c) => !sel.has(c.id)));
+      const inside = new Set(
+        st.document.wires
+          .filter((w) => {
+            const ends = [w.points[0]!, w.points[w.points.length - 1]!].map((p) => `${p.x},${p.y}`);
+            if (ends.some((e) => otherPins.has(e))) return false;
+            return ends.every((e) => selPins.has(e)) || (picked.length > 1 && st.selectedWireIds.includes(w.id));
+          })
+          .map((w) => w.id),
+      );
+      const outside = st.document.wires.filter((w) => !inside.has(w.id));
+      const remapped = new Map(remapWires(outside, st.document.components, components, icMap).map((w) => [w.id, w]));
+      const wires = st.document.wires.map((w) =>
+        inside.has(w.id) ? { ...w, points: w.points.map(turn) } : remapped.get(w.id)!,
+      );
+
+      const nextDoc: CircuitDocument = { ...st.document, components, wires };
+      groupPivot = { doc: nextDoc, ids, center };
       set({ document: nextDoc, undoStack, redoStack: [] });
       syncDocToWorker(nextDoc, false);
     },
 
     duplicateSelected: () => {
       const st = get();
-      if (st.selectedCompIds.length === 0) return;
-      const sel = new Set(st.selectedCompIds);
-      const undoStack = pushUndo(st.document);
-      const clones: PlacedComponent[] = [];
-      const allComps = [...st.document.components];
-      for (const c of st.document.components) {
-        if (!sel.has(c.id)) continue;
-        const clone: PlacedComponent = {
-          ...structuredClone(c),
-          id: makeId(c.type),
-          label: nextComponentLabel(c.type, allComps),
-          x: c.x + 40,
-          y: c.y + 40,
-        };
-        clones.push(clone);
-        allComps.push(clone);
-      }
-      const nextDoc: CircuitDocument = {
-        ...st.document,
-        components: allComps,
-      };
-      set({
-        document: nextDoc,
-        undoStack,
-        redoStack: [],
-        selectedCompIds: clones.map((c) => c.id),
-        selectedWireIds: [],
-      });
-      syncDocToWorker(nextDoc, false);
+      placeClip(collectClip(st.document, st.selectedCompIds, st.selectedWireIds));
+    },
+
+    copySelected: () => {
+      const st = get();
+      const clip = collectClip(st.document, st.selectedCompIds, st.selectedWireIds);
+      if (clip.components.length > 0 || clip.wires.length > 0) set({ clipboard: clip });
+    },
+
+    pasteClipboard: () => {
+      const clip = get().clipboard;
+      if (clip) placeClip(clip);
     },
 
     deleteSelected: () => {
@@ -1008,6 +1327,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       const compSet = new Set(st.selectedCompIds);
       const wireSet = new Set(st.selectedWireIds);
       const undoStack = pushUndo(st.document);
+      cancelDraftWire();
       const nextDoc: CircuitDocument = {
         ...st.document,
         components: st.document.components.filter((c) => !compSet.has(c.id)),
@@ -1036,24 +1356,32 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     updateComponentProp: (compId, key, value, resetSimState = false) => {
       const st = get();
+      const comp = st.document.components.find((c) => c.id === compId);
+      if (!comp || (comp.props[key] === value && !resetSimState)) return;
       const nextDoc: CircuitDocument = {
         ...st.document,
         components: st.document.components.map((c) =>
           c.id === compId ? { ...c, props: { ...c.props, [key]: value } } : c,
         ),
       };
+      // a held pushbutton is momentary, not an edit
+      if (key !== 'pressed') recordEdit(typeof value === 'boolean' ? null : `${compId}:${key}`, nextDoc);
       set({ document: nextDoc });
       syncDocToWorker(nextDoc, resetSimState);
     },
 
     updateComponentLabel: (compId, label) => {
       const st = get();
+      const next = label.slice(0, LIMITS.maxLabelChars);
+      const comp = st.document.components.find((c) => c.id === compId);
+      if (!comp || comp.label === next) return;
       const nextDoc: CircuitDocument = {
         ...st.document,
         components: st.document.components.map((c) =>
-          c.id === compId ? { ...c, label } : c,
+          c.id === compId ? { ...c, label: next } : c,
         ),
       };
+      recordEdit(`${compId}:label`, nextDoc);
       set({ document: nextDoc });
     },
 
@@ -1113,6 +1441,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       }
       set({ compilerEndpoint: url });
     },
+
+    sendSerial: (componentId, text) => postWorker({ type: 'serial_write', componentId, text }),
 
     compileFpgaCode: (compId, verilog) => {
       const st = get();
@@ -1176,9 +1506,11 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       set((st) => ({
         showCodeStudio: open,
         activeCodeTargetId: targetCompId !== undefined ? targetCompId : st.activeCodeTargetId,
+        ...(open ? { rightTab: 'code' as const, rightDrawerOpen: true } : null),
       })),
 
-    setShowAiAssistant: (open) => set({ showAiAssistant: open }),
+    setShowAiAssistant: (open) =>
+      set(open ? { showAiAssistant: true, rightTab: 'ai', rightDrawerOpen: true } : { showAiAssistant: false }),
 
     setShowOscilloscope: (open) =>
       set((st) => ({
@@ -1220,36 +1552,45 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       const st = get();
       if (st.undoStack.length === 0) return;
       const prev = st.undoStack[st.undoStack.length - 1]!;
-      const undoStack = st.undoStack.slice(0, -1);
-      const redoStack = [...st.redoStack, structuredClone(st.document)];
-      const validComps = new Set(prev.components.map((c) => c.id));
-      const validWires = new Set(prev.wires.map((w) => w.id));
-      set({
-        document: prev,
-        undoStack,
-        redoStack,
-        selectedCompIds: st.selectedCompIds.filter((id) => validComps.has(id)),
-        selectedWireIds: st.selectedWireIds.filter((id) => validWires.has(id)),
+      restore(prev, {
+        undoStack: st.undoStack.slice(0, -1),
+        redoStack: [...st.redoStack, snapshot(st.document)],
       });
-      syncDocToWorker(prev, false);
     },
 
     redo: () => {
       const st = get();
       if (st.redoStack.length === 0) return;
       const next = st.redoStack[st.redoStack.length - 1]!;
-      const redoStack = st.redoStack.slice(0, -1);
-      const undoStack = [...st.undoStack, structuredClone(st.document)];
-      const validComps = new Set(next.components.map((c) => c.id));
-      const validWires = new Set(next.wires.map((w) => w.id));
-      set({
-        document: next,
-        undoStack,
-        redoStack,
-        selectedCompIds: st.selectedCompIds.filter((id) => validComps.has(id)),
-        selectedWireIds: st.selectedWireIds.filter((id) => validWires.has(id)),
+      restore(next, {
+        redoStack: st.redoStack.slice(0, -1),
+        undoStack: pushUndo(st.document),
       });
-      syncDocToWorker(next, false);
     },
   };
 });
+
+let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Writes the pending autosave now */
+function flushAutosave(): void {
+  if (autosaveTimer === null) return;
+  clearTimeout(autosaveTimer);
+  autosaveTimer = null;
+  const st = useCircuitStore.getState();
+  writeAutosave(st.document, st.activePresetId, st.speed);
+}
+
+useCircuitStore.subscribe((state, prev) => {
+  if (state.document === prev.document) return;
+  if (autosaveTimer !== null) clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(flushAutosave, AUTOSAVE_DELAY_MS);
+});
+
+if (typeof window !== 'undefined') {
+  window.addEventListener?.('pagehide', flushAutosave);
+  // phones may kill a background tab without ever firing pagehide
+  window.document?.addEventListener?.('visibilitychange', () => {
+    if (window.document.visibilityState === 'hidden') flushAutosave();
+  });
+}

@@ -9,12 +9,12 @@ import {
   parseIntelHex,
 } from './firmwareParsers.ts';
 import {
-  VirtualMCU,
   type FirmwareBinaryPayload,
   type FirmwareLoadResult,
   type McuPinMappingEntry,
 } from './virtualMcu.ts';
 import { buildRp2040Registers } from './registerMaps.ts';
+import { SketchCapableMcu } from './sketchMcu.ts';
 
 const FLASH_START_ADDRESS = 0x10000000;
 const RAM_START_ADDRESS = 0x20000000;
@@ -174,11 +174,25 @@ export function buildDefaultRp2040BlinkBin(): Uint8Array {
   return out;
 }
 
+/** Flash blocks of a .uf2 file, or null when the bytes are a plain image */
+function parseUf2(raw: Uint8Array): Array<{ addr: number; data: Uint8Array }> | null {
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (raw.length < 512 || dv.getUint32(0, true) !== 0x0a324655) return null;
+  const blocks: Array<{ addr: number; data: Uint8Array }> = [];
+  for (let off = 0; off + 512 <= raw.length; off += 512) {
+    const size = dv.getUint32(off + 16, true);
+    if (dv.getUint32(off, true) !== 0x0a324655 || size > 476) throw new Error('Invalid UF2 block.');
+    if (dv.getUint32(off + 8, true) & 1) continue; // not for main flash
+    blocks.push({ addr: dv.getUint32(off + 12, true), data: raw.subarray(off + 32, off + 32 + size) });
+  }
+  return blocks;
+}
+
 /**
  * Genuine ARM Cortex-M0+ Raspberry Pi Pico (RP2040) emulator powered by `rp2040js`
  * executing Thumb binaries directly inside the Web Worker and mapped cleanly onto MNA pins.
  */
-export class Rp2040McuInstance extends VirtualMCU {
+export class Rp2040McuInstance extends SketchCapableMcu {
   readonly architecture = 'arm_rp2040' as const;
   readonly displayName = 'RP2040 Cortex-M0+ (rp2040js)';
   readonly defaultVdd = 3.3;
@@ -207,25 +221,29 @@ export class Rp2040McuInstance extends VirtualMCU {
     };
 
     // Load verified bare-metal Cortex-M0+ blink + UART demo at boot
-    const demoBin = buildDefaultRp2040BlinkBin();
-    this.loadedSegments = [{ addr: FLASH_START_ADDRESS, data: demoBin }];
-    this.imageByteCount = demoBin.length;
-    this.compiledOk = true;
-    this.firmwareName = 'pico_m0plus_boot.bin';
-    this.reset();
+    this.loadDemo(this.freqHz);
   }
 
-  loadSource(code: string, mode: 'c' | 'asm', clockHz: number): FirmwareLoadResult {
+  protected loadDemo(clockHz: number): FirmwareLoadResult {
     this.freqHz = Math.max(100_000, clockHz);
-    this.mode = mode;
-    const trimmed = code.trim();
-    if (trimmed.startsWith(':')) {
-      return this.loadBinary({ format: 'hex', data: trimmed, fileName: 'inline.hex' }, clockHz);
-    }
+    const demoBin = buildDefaultRp2040BlinkBin();
+    this.loadedSegments = [{ addr: FLASH_START_ADDRESS, data: demoBin }];
+    this.entryPoint = undefined;
+    this.imageByteCount = demoBin.length;
+    this.compiledOk = true;
+    this.compileErrors = [];
+    this.mode = 'bin';
+    this.firmwareName = 'pico_m0plus_boot.bin';
+    this.demoActive = true;
+    this.resetNative();
+    return { ok: true, errors: [] };
+  }
+
+  protected nativeState(): FirmwareLoadResult {
     return { ok: this.compiledOk, errors: this.compileErrors };
   }
 
-  loadBinary(payload: FirmwareBinaryPayload, clockHz: number): FirmwareLoadResult {
+  protected loadNative(payload: FirmwareBinaryPayload, clockHz: number): FirmwareLoadResult {
     this.freqHz = Math.max(100_000, clockHz);
     this.mode = payload.format;
     this.firmwareName = payload.fileName;
@@ -246,7 +264,7 @@ export class Rp2040McuInstance extends VirtualMCU {
         entryPoint = parsed.entryPoint;
       } else {
         const raw = decodeBase64ToBytes(payload.data);
-        segments = [{ addr: FLASH_START_ADDRESS, data: raw }];
+        segments = parseUf2(raw) ?? [{ addr: FLASH_START_ADDRESS, data: raw }];
       }
 
       this.loadedSegments = segments;
@@ -254,7 +272,7 @@ export class Rp2040McuInstance extends VirtualMCU {
       this.imageByteCount = segments.reduce((sum, s) => sum + s.data.length, 0);
       this.compiledOk = true;
       this.compileErrors = [];
-      this.reset();
+      this.resetNative();
       return { ok: true, errors: [] };
     } catch (err) {
       const msg =
@@ -265,12 +283,12 @@ export class Rp2040McuInstance extends VirtualMCU {
             : 'Invalid RP2040 firmware binary.';
       this.compiledOk = false;
       this.compileErrors = [{ line: 1, col: 1, message: msg }];
-      this.reset();
+      this.resetNative();
       return { ok: false, errors: this.compileErrors };
     }
   }
 
-  reset(): void {
+  protected resetNative(): void {
     this.uart.clear();
     this.rp2040.reset();
     for (const seg of this.loadedSegments) {
@@ -292,7 +310,7 @@ export class Rp2040McuInstance extends VirtualMCU {
     }
   }
 
-  syncInputsFromMna(
+  protected syncNative(
     comp: PlacedComponent,
     netlist: CompiledNetlist,
     nodeVoltages: Float64Array,
@@ -310,9 +328,12 @@ export class Rp2040McuInstance extends VirtualMCU {
     }
   }
 
-  step(dtSec: number): void {
+  protected stepNative(dtSec: number): void {
     if (!this.compiledOk) return;
     this.uart.now += dtSec;
+    // One byte per step, only once the program has enabled the receiver (UARTCR.UARTEN | RXE)
+    const rxUart = this.rp2040.uart[0]!;
+    if (this.rxPending.length > 0 && (rxUart.readUint32(0x30) & 0x201) === 0x201) rxUart.feedByte(this.rxPending.shift()!);
     const cycleNanos = 1e9 / this.freqHz;
     const targetCycles = Math.max(1, Math.min(36_000, Math.round(dtSec * this.freqHz)));
     const stopAt = this.rp2040.core.cycles + targetCycles;
@@ -337,7 +358,7 @@ export class Rp2040McuInstance extends VirtualMCU {
     }
   }
 
-  getMnaDrivers(comp: PlacedComponent, netlist: CompiledNetlist): MixedSignalDriver[] {
+  protected nativeDrivers(comp: PlacedComponent, netlist: CompiledNetlist): MixedSignalDriver[] {
     const drivers: MixedSignalDriver[] = [];
     for (const route of RP2040_PIN_ROUTES) {
       const node = netlist.pinToNode[`${comp.id}:${route.pinId}`] ?? 0;
@@ -365,7 +386,7 @@ export class Rp2040McuInstance extends VirtualMCU {
     return drivers;
   }
 
-  getTelemetry(): McuTelemetry {
+  protected nativeTelemetry(): McuTelemetry {
     const registers = Array.from(this.rp2040.core.registers);
     const adcValues: number[] = [];
     for (let c = 0; c < 4; c++) {

@@ -170,6 +170,8 @@ const SANDBOX_BLOCKED_NAMES = [
 
 interface ScriptCompiler {
   compile(params: readonly string[], body: string): (...args: any[]) => unknown; // eslint-disable-line @typescript-eslint/no-explicit-any
+  /** Present in a locked realm: puts the shared builtins back before source is examined. */
+  restore?(): void;
 }
 
 let defaultCompiler: ScriptCompiler | null = null;
@@ -230,10 +232,12 @@ export function compileBehavioralScript(
   options: { compiler?: ScriptCompiler } = {},
 ): CompiledScriptRunner {
   try {
+    const compiler = options.compiler ?? getDefaultCompiler();
+    // First, so the policy checks below run on untampered builtins.
+    compiler.restore?.();
     // Unguessable per compile, so a script cannot redeclare the guard to switch it off.
     const guardName = `$$eleclyraGuard_${Math.random().toString(36).slice(2, 10)}`;
     const body = buildScriptBody(source, guardName);
-    const compiler = options.compiler ?? getDefaultCompiler();
     const budget = createLoopBudget();
     const raw = compiler.compile(['pins', 'dt', 'state', 'simTime', guardName, ...SANDBOX_BLOCKED_NAMES], body);
     const fn: CompiledScriptRunner['fn'] = (pins, dt, state, simTime) => {

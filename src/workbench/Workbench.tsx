@@ -4,7 +4,7 @@ import { getComponentDef } from '../engine/catalog.ts';
 import type { CustomIcDefinition } from '../engine/customIc/types.ts';
 import type { PlacedComponent, PropValue } from '../engine/types.ts';
 import { useCircuitStore } from '../store/circuitStore.ts';
-import { BoardArt, PartArt, pinState } from './BenchArt.tsx';
+import { BoardArt, BridgeArt, PartArt, pinState, TraceArt, WireArt } from './BenchArt.tsx';
 import { useBenchStore } from './benchStore.ts';
 import { BOARD_LABELS, boardRect } from './boards.ts';
 import { type BenchMeter, compileBench, endpointNet, METER_ID, type MeterMode } from './compile.ts';
@@ -17,6 +17,9 @@ import { type BenchDoc, type BoardKind, pinKeyOf } from './types.ts';
 import type { Rotation, Vec } from './units.ts';
 import { nextRotation } from './units.ts';
 import { useBenchSim } from './useBenchSim.ts';
+
+/** Below 1024px a side panel floats over the bench (bottom sheet on phones) */
+const DRAWER = 'max-lg:absolute max-lg:inset-y-0 max-lg:z-10 max-md:inset-x-0 max-md:top-auto max-md:h-3/5 max-md:w-full';
 
 type Tool = 'select' | 'place' | 'solder' | 'desolder' | 'jumper' | 'trace' | 'cut' | 'delete' | 'probe';
 
@@ -87,6 +90,7 @@ export default function Workbench() {
   );
   const library = useMemo(() => buildLibrary(customIcs), [customIcs]);
 
+  const [drawer, setDrawer] = useState<'parts' | 'meter' | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [search, setSearch] = useState('');
   const [entry, setEntry] = useState<LibraryEntry | null>(null);
@@ -355,13 +359,67 @@ export default function Workbench() {
   })();
 
   const reading = sim?.data.componentTelemetry[METER_ID]?.dmm;
-  const filtered = library.filter((l) => `${l.name} ${l.group} ${l.footprintId}`.toLowerCase().includes(search.toLowerCase()));
+  const filtered = useMemo(
+    () => library.filter((l) => `${l.name} ${l.group} ${l.footprintId}`.toLowerCase().includes(search.toLowerCase())),
+    [library, search],
+  );
   const ghost = tool === 'place' && entry && cursor ? model.snapPlacement(doc, footprintId, cursor) : null;
   const ghostBad = ghost ? Boolean(model.findCollision(doc, { footprintId, x: ghost.x, y: ghost.y, rotation })) : false;
   const part = selected.length === 1 ? doc.parts.find((p) => p.id === selected[0]) : undefined;
   const partComp: PlacedComponent | undefined = part && { id: part.id, type: part.type, label: part.label, x: 0, y: 0, rotation: 0, props: part.props };
   const partDef = partComp && getComponentDef(partComp, customIcs);
   const setProp = (key: string, value: PropValue) => part && apply(model.updatePart(doc, part.id, { props: { [key]: value } }, customIcs));
+
+  // ------------------------------------------------------------------ layers
+  // Built only when their inputs change: the pointer readout re-renders the editor on every mouse move.
+  const traceEls = useMemo(
+    () =>
+      doc.traces.map((t) => {
+        const a = endpointPos(doc, t.a);
+        const b = endpointPos(doc, t.b);
+        return a && b ? <TraceArt key={t.id} points={[a, ...t.via, b]} /> : null;
+      }),
+    [doc],
+  );
+  const linkEls = useMemo(
+    () => (
+      <>
+        {doc.bridges.map((br) => {
+          const a = model.getPad(doc, br.a);
+          const b = model.getPad(doc, br.b);
+          return a && b ? <BridgeArt key={br.id} a={a} b={b} width={Math.min(a.w, b.w) * 0.8} /> : null;
+        })}
+        {doc.wires.map((w) => {
+          const a = endpointPos(doc, w.a);
+          const b = endpointPos(doc, w.b);
+          return a && b ? <WireArt key={w.id} a={a} b={b} color={w.color} /> : null;
+        })}
+      </>
+    ),
+    [doc],
+  );
+  // `choose` only calls state setters, so the copy captured here never goes stale
+  const libraryEls = useMemo(
+    () =>
+      filtered.map((l) => (
+        <li key={l.key}>
+          <button
+            type="button"
+            className={`flex w-full justify-between gap-1 rounded px-1.5 py-0.5 text-left text-xs hover:bg-slate-800 ${entry?.key === l.key ? 'bg-cyan-500/20' : ''}`}
+            onClick={() => {
+              setEntry(l);
+              setFootprintId(l.footprintId);
+              choose('place');
+              setDrawer(null);
+            }}
+          >
+            <span className="truncate">{l.name}</span>
+            <span className="shrink-0 text-slate-500">{l.footprintId}</span>
+          </button>
+        </li>
+      )),
+    [filtered, entry?.key],
+  );
 
   // ------------------------------------------------------------------ file actions
   const save = () => {
@@ -402,7 +460,12 @@ export default function Workbench() {
 
   return (
     <div role="dialog" aria-modal="true" aria-label="Workbench" data-testid="workbench" className="fixed inset-0 z-[60] flex flex-col bg-slate-950 text-slate-100">
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 px-2 py-1.5">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 px-2 py-1.5 max-lg:flex-nowrap max-lg:overflow-x-auto max-lg:whitespace-nowrap max-lg:[&>*]:shrink-0">
+        {(["parts", "meter"] as const).map((d) => (
+          <button key={d} type="button" aria-pressed={drawer === d} className={`${BTN} lg:hidden`} onClick={() => setDrawer(drawer === d ? null : d)}>
+            {d === "parts" ? "Tools & parts" : "Meter & checks"}
+          </button>
+        ))}
         <strong className="mr-1 text-sm text-cyan-300">Workbench</strong>
         <select aria-label="Board type" className={`${FIELD} !w-36`} value={boardKind} onChange={(e) => setBoardKind(e.target.value as BoardKind)}>
           {Object.entries(BOARD_LABELS).map(([k, label]) => (
@@ -466,13 +529,13 @@ export default function Workbench() {
             Place on schematic
           </button>
         )}
-        <button type="button" className={`${BTN} ml-auto`} onClick={() => setOpen(false)}>
+        <button type="button" className={`${BTN} ml-auto max-lg:sticky max-lg:right-0 max-lg:!bg-slate-900`} onClick={() => setOpen(false)}>
           Close
         </button>
       </div>
 
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-56 flex-col gap-1.5 border-r border-slate-800 p-2">
+      <div className="relative flex min-h-0 flex-1">
+        <aside className={`flex w-56 flex-col gap-1.5 border-r border-slate-800 bg-slate-950 p-2 ${DRAWER} max-lg:left-0 ${drawer === "parts" ? "" : "max-lg:hidden"}`}>
           <div className="grid grid-cols-2 gap-1">
             {TOOLS.map((t) => (
               <button key={t.id} type="button" aria-pressed={tool === t.id} title={t.hint} className={`${BTN} ${tool === t.id ? '!border-cyan-400 !bg-cyan-500/25' : ''}`} onClick={() => choose(t.id)}>
@@ -496,22 +559,7 @@ export default function Workbench() {
             </select>
           )}
           <ul className="min-h-0 flex-1 overflow-y-auto">
-            {filtered.map((l) => (
-              <li key={l.key}>
-                <button
-                  type="button"
-                  className={`flex w-full justify-between gap-1 rounded px-1.5 py-0.5 text-left text-xs hover:bg-slate-800 ${entry?.key === l.key ? 'bg-cyan-500/20' : ''}`}
-                  onClick={() => {
-                    setEntry(l);
-                    setFootprintId(l.footprintId);
-                    choose('place');
-                  }}
-                >
-                  <span className="truncate">{l.name}</span>
-                  <span className="shrink-0 text-slate-500">{l.footprintId}</span>
-                </button>
-              </li>
-            ))}
+            {libraryEls}
           </ul>
         </aside>
 
@@ -532,38 +580,17 @@ export default function Workbench() {
               {doc.boards.map((b) => (
                 <BoardArt key={b.id} board={b} />
               ))}
-              {doc.traces.map((t) => {
-                const a = endpointPos(doc, t.a);
-                const b = endpointPos(doc, t.b);
-                return a && b ? (
-                  <polyline key={t.id} points={[a, ...t.via, b].map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke="#d4a24c" strokeWidth={50} />
-                ) : null;
-              })}
+              {traceEls}
               {doc.parts.map((p) => {
                 const tel = sim?.data.componentTelemetry[p.id];
                 const moving = drag?.kind === 'move' && drag.id === p.id;
                 return (
                   <g key={p.id} transform={moving ? `translate(${drag.to.x - drag.from.x} ${drag.to.y - drag.from.y})` : undefined}>
-                    <PartArt doc={doc} joints={joints} part={p} selected={selected.includes(p.id)} glow={tel?.brightness ?? 0} burned={tel?.burnedOut ?? false} />
+                    <PartArt doc={doc} joints={joints} part={p} selected={selected.includes(p.id)} glow={tel?.brightness ?? 0} burned={tel?.burnedOut ?? false} tel={tel} running={running} />
                   </g>
                 );
               })}
-              {doc.bridges.map((br) => {
-                const a = model.getPad(doc, br.a);
-                const b = model.getPad(doc, br.b);
-                return a && b ? <line key={br.id} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#e2e8f0" strokeWidth={Math.min(a.w, b.w) * 0.8} strokeLinecap="round" /> : null;
-              })}
-              {doc.wires.map((w) => {
-                const a = endpointPos(doc, w.a);
-                const b = endpointPos(doc, w.b);
-                return a && b ? (
-                  <g key={w.id}>
-                    <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={w.color} strokeWidth={60} strokeLinecap="round" opacity={0.9} />
-                    <circle cx={a.x} cy={a.y} r={70} fill="#cbd5e1" />
-                    <circle cx={b.x} cy={b.y} r={70} fill="#cbd5e1" />
-                  </g>
-                ) : null;
-              })}
+              {linkEls}
               {([['red', meter.red, '#ef4444'], ['black', meter.black, '#020617'], ['pending', pending, '#22d3ee']] as const).map(([name, ep, color]) => {
                 const p = ep ? endpointPos(doc, ep) : null;
                 return p ? <circle key={name} cx={p.x} cy={p.y} r={110} fill="none" stroke={color} strokeWidth={50} /> : null;
@@ -595,7 +622,7 @@ export default function Workbench() {
           </div>
         </main>
 
-        <aside className="flex w-60 flex-col gap-2 overflow-y-auto border-l border-slate-800 p-2 text-xs">
+        <aside className={`flex w-60 flex-col gap-2 overflow-y-auto border-l border-slate-800 bg-slate-950 p-2 text-xs ${DRAWER} max-lg:right-0 ${drawer === "meter" ? "" : "max-lg:hidden"}`}>
           <section className="rounded border border-slate-700 p-2">
             <div className="mb-1 flex items-center justify-between">
               <strong>Multimeter</strong>

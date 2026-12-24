@@ -1,4 +1,4 @@
-import { useContext, useRef } from 'react';
+import { useContext, useLayoutEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { liveSimRef } from '../store/circuitStore.ts';
@@ -61,31 +61,37 @@ function Strip({ size, position }: { size: V3; position: V3 }) {
   return <mesh geometry={unitBox()} material={tinMat()} position={position} scale={size} castShadow />;
 }
 
-/** Leg from a body edge out over the pin and down into the pad (DIP / SOIC style). */
+/** Leg from a body edge out over the pin and down into the pad (DIP / SOIC style), all legs in one draw call. */
 function ChipLegs({ def, hx, hz, y }: { def: PartProps['def']; hx: number; hz: number; y: number }) {
-  return (
-    <>
-      {def.pins.map((p) => {
-        const px = U(p.dx);
-        const pz = U(p.dy);
-        const tx = Math.max(-hx, Math.min(hx, px));
-        const tz = Math.max(-hz, Math.min(hz, pz));
-        const alongX = Math.abs(px - tx) >= Math.abs(pz - tz);
-        const run = alongX ? Math.abs(px - tx) : Math.abs(pz - tz);
-        return (
-          <group key={p.id}>
-            {run > 0.01 && (
-              <Strip
-                size={alongX ? [run + 0.12, 0.07, 0.24] : [0.24, 0.07, run + 0.12]}
-                position={[(px + tx) / 2, y, (pz + tz) / 2]}
-              />
-            )}
-            <Strip size={alongX ? [0.08, y, 0.14] : [0.14, y, 0.08]} position={[px, y / 2, pz]} />
-          </group>
-        );
-      })}
-    </>
-  );
+  const ref = useRef<THREE.InstancedMesh>(null);
+  useLayoutEffect(() => {
+    const mesh = ref.current;
+    if (!mesh) return;
+    const d = new THREE.Object3D();
+    let n = 0;
+    const strip = (size: V3, position: V3) => {
+      d.position.set(...position);
+      d.scale.set(...size);
+      d.updateMatrix();
+      mesh.setMatrixAt(n++, d.matrix);
+    };
+    for (const p of def.pins) {
+      const px = U(p.dx);
+      const pz = U(p.dy);
+      const tx = Math.max(-hx, Math.min(hx, px));
+      const tz = Math.max(-hz, Math.min(hz, pz));
+      const alongX = Math.abs(px - tx) >= Math.abs(pz - tz);
+      const run = alongX ? Math.abs(px - tx) : Math.abs(pz - tz);
+      if (run > 0.01) {
+        strip(alongX ? [run + 0.12, 0.07, 0.24] : [0.24, 0.07, run + 0.12], [(px + tx) / 2, y, (pz + tz) / 2]);
+      }
+      strip(alongX ? [0.08, y, 0.14] : [0.14, y, 0.08], [px, y / 2, pz]);
+    }
+    mesh.count = n;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }, [def, hx, hz, y]);
+  return <instancedMesh ref={ref} args={[unitBox(), tinMat(), Math.max(1, def.pins.length * 2)]} castShadow />;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -393,6 +399,28 @@ export function SevenSegPart({ comp, def }: PartProps) {
   );
 }
 
+/** A character LCD: 16x2 faintly visible cells on the lit backlight, one character in each. */
+function drawCharCells(canvas: HTMLCanvasElement, lines: string[], backlight: string): void {
+  const g = canvas.getContext('2d');
+  if (!g) return;
+  g.clearRect(0, 0, canvas.width, canvas.height);
+  g.fillStyle = `${backlight}cc`;
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.font = 'bold 44px ui-monospace, Consolas, monospace';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 16; col++) {
+      const x = 16 + col * 30;
+      const y = 8 + row * 58;
+      g.fillStyle = 'rgba(2, 20, 30, 0.12)';
+      g.fillRect(x + 2, y, 26, 54);
+      g.fillStyle = '#0b1220';
+      g.fillText(lines[row]?.[col] ?? '', x + 15, y + 28);
+    }
+  }
+}
+
 export function LcdPart({ comp, def }: PartProps) {
   const hx = U(def.width / 2);
   const hz = U(def.height / 2);
@@ -414,11 +442,13 @@ export function LcdPart({ comp, def }: PartProps) {
     const key = `${lines[0]}|${lines[1]}|${bl}`;
     if (key === lastRef.current || !canvasRef.current || !texRef.current) return;
     lastRef.current = key;
-    drawLabel(canvasRef.current, [lines[0] || ' ', lines[1] || ' '], {
-      fg: isOled ? '#e2e8f0' : '#0b1220',
-      bg: isOled ? '#020617' : `${bl}cc`,
-      font: 'bold 52px ui-monospace, Consolas, monospace',
-    });
+    if (isOled) {
+      drawLabel(canvasRef.current, [lines[0] || ' ', lines[1] || ' '], {
+        fg: '#e2e8f0',
+        bg: '#020617',
+        font: 'bold 52px ui-monospace, Consolas, monospace',
+      });
+    } else drawCharCells(canvasRef.current, lines, bl);
     texRef.current.needsUpdate = true;
   });
   return (
@@ -597,7 +627,9 @@ export function ServoPart({ comp, def }: PartProps) {
   const { hx, hz } = bodyExtents(def);
   const duty = Number(comp.props.targetDuty ?? 0.5);
   useFrame((_, dt) => {
-    const target = (Math.max(0, Math.min(1, duty)) - 0.5) * Math.PI;
+    // the solver reports the horn angle the control pulses have driven it to (0..180 degrees) as motorRpm
+    const deg = liveTel(comp.id)?.motorRpm;
+    const target = ((deg === undefined ? Math.max(0, Math.min(1, duty)) : deg / 180) - 0.5) * Math.PI;
     angRef.current += (target - angRef.current) * Math.min(1, dt * 6);
     if (hornRef.current) hornRef.current.rotation.y = -angRef.current;
   });
@@ -685,7 +717,9 @@ function CrystalCan({ position, rotation = 0 }: { position: V3; rotation?: numbe
 
 export function BoardAvrPart({ comp, def }: PartProps) {
   const { hx, hz } = pcbExtents(def, 0.7);
-  const nano = /nano|attiny|leonardo/i.test(String(comp.props.deviceId ?? ''));
+  // the Pro Mini has no USB socket or barrel jack, only a 6-pin programming header
+  const proMini = String(comp.props.deviceId ?? '') === 'arduino_pro_mini';
+  const nano = proMini || /nano|attiny|leonardo/i.test(String(comp.props.deviceId ?? ''));
   const pcb = nano ? '#0c416f' : '#0a5590';
   const chipLen = nano ? 1.2 : 3.4;
   return (
@@ -693,7 +727,13 @@ export function BoardAvrPart({ comp, def }: PartProps) {
       <DevBoard def={def} hx={hx} hz={hz} color={pcb} />
       {nano ? (
         <>
-          <UsbPort position={[0, 0.5, -hz + 0.7]} size={[1.5, 0.55, 1.3]} />
+          {proMini ? (
+            Array.from({ length: 6 }, (_, i) => (
+              <Box key={i} size={[0.14, 0.5, 0.14]} position={[(i - 2.5) * 0.38, 0.75, -hz + 0.35]} color="#d4a017" metal={0.85} rough={0.3} />
+            ))
+          ) : (
+            <UsbPort position={[0, 0.5, -hz + 0.7]} size={[1.5, 0.55, 1.3]} />
+          )}
           <group position={[0, 0.5, 0]} rotation={[0, Math.PI / 4, 0]}>
             <Qfp position={[0, 0, 0]} s={1.3} />
           </group>
@@ -714,7 +754,7 @@ export function BoardAvrPart({ comp, def }: PartProps) {
         </>
       )}
       <TopLabel
-        lines={[nano ? 'NANO' : 'UNO', 'ATmega328P']}
+        lines={[proMini ? 'PRO MINI' : nano ? 'NANO' : 'UNO', 'ATmega328P']}
         w={nano ? 0.9 : 1.3}
         h={nano ? 0.5 : Math.min(2.6, hz * 0.4)}
         y={nano ? 0.815 : 0.905}
@@ -774,22 +814,37 @@ const antennaTex = (): THREE.CanvasTexture =>
 export function BoardMcuPart({ comp, def }: PartProps) {
   const { hx, hz } = pcbExtents(def, 0.7);
   const id = String(comp.props.deviceId ?? '').toLowerCase();
-  const esp = /esp/.test(id);
-  const stm = /stm|teensy/.test(id);
-  const pcb = esp ? '#10151f' : stm ? '#1648b8' : '#531fa8';
-  const chipText = esp ? 'ESP' : stm ? 'STM32' : 'RV32IM';
+  const esp = /esp|wemos/.test(id); // the D1 Mini is an ESP8266 board
+  const stm = /stm/.test(id);
+  const teensy = /teensy/.test(id);
+  const msp = /msp430/.test(id);
+  // bare radio modules carry an antenna and chips only: no USB socket, no buttons
+  const radioModule = id === 'esp32_wroom32' || id === 'esp01';
+  const esp01 = id === 'esp01';
+  const pcb = id === 'wemos_d1_mini' ? '#1d4f9e' : esp ? '#10151f' : stm ? '#1648b8' : teensy ? '#136b33' : msp ? '#a3161d' : '#531fa8';
+  const chipText = esp01 ? 'ESP8266EX' : esp ? 'ESP' : stm ? 'STM32' : teensy ? 'IMXRT1062' : msp ? 'MSP430' : 'RV32IM';
   return (
     <group>
       <DevBoard def={def} hx={hx} hz={hz} color={pcb} />
-      {esp ? (
+      {esp01 ? (
+        <>
+          <PrintPlane tex={antennaTex()} w={hx * 0.9} h={0.7} position={[0, 0.505, -hz + 0.5]} rough={0.35} />
+          <Box size={[1.4, 0.26, 1.4]} position={[0, 0.63, -0.1]} color="#121317" rough={0.45} radius={0.04} bump />
+          <SmdChip position={[0, 0.5, hz - 0.55]} size={[0.8, 0.16, 0.55]} />
+        </>
+      ) : esp ? (
         <>
           {/* RF module: sub-board, antenna and tinned shield can */}
           <Box size={[hx * 1.5, 0.08, 4.8]} position={[0, 0.54, -hz + 2.5]} color="#0b0e14" rough={0.35} coat={0.4} radius={0.02} />
           <PrintPlane tex={antennaTex()} w={hx * 1.25} h={1.0} position={[0, 0.584, -hz + 0.8]} rough={0.35} />
           <mesh position={[0, 0.58, -hz + 3.1]} geometry={roundedSlabGeo(hx * 1.35, 0.32, 3.0, 0.15, 0.04)} material={brushedAlu()} castShadow receiveShadow />
-          <UsbPort position={[0, 0.5, hz - 0.9]} size={[1.5, 0.55, 1.4]} rotation={Math.PI} />
-          <TactileButton position={[-hx * 0.5, 0.5, hz - 0.9]} color="#14151a" />
-          <TactileButton position={[hx * 0.5, 0.5, hz - 0.9]} color="#14151a" />
+          {!radioModule && (
+            <>
+              <UsbPort position={[0, 0.5, hz - 0.9]} size={[1.5, 0.55, 1.4]} rotation={Math.PI} />
+              <TactileButton position={[-hx * 0.5, 0.5, hz - 0.9]} color="#14151a" />
+              <TactileButton position={[hx * 0.5, 0.5, hz - 0.9]} color="#14151a" />
+            </>
+          )}
         </>
       ) : (
         <>
@@ -802,14 +857,18 @@ export function BoardMcuPart({ comp, def }: PartProps) {
         </>
       )}
       {/* the ESP marking is printed on the shield can, which sits towards the antenna end */}
-      <group position={[0, 0, esp ? -hz + 3.1 : 0]}>
-        <TopLabel lines={[chipText]} w={1.6} h={0.5} y={esp ? 0.912 : 0.815} fg={esp ? '#111827' : '#cbd5e1'} />
+      <group position={[0, 0, esp01 ? -0.1 : esp ? -hz + 3.1 : 0]}>
+        <TopLabel lines={[chipText]} w={esp01 ? 1.3 : 1.6} h={esp01 ? 0.4 : 0.5} y={esp01 ? 0.765 : esp ? 0.912 : 0.815} fg={esp && !esp01 ? '#111827' : '#cbd5e1'} />
       </group>
-      <StatusLed position={[hx * 0.5, 0.55, hz * 0.6]} color="#38bdf8" test={gpioBit(comp.id, 13)} />
-      <StatusLed position={[hx * 0.5, 0.55, hz * 0.6 - 0.35]} color="#22c55e" test={() => liveSimRef.current !== null} />
-      <group position={[0, 0, esp ? 0 : hz * 0.8]}>
-        <TopLabel lines={[comp.label, def.shortName]} w={2.8} h={0.8} y={0.505} fg="#f1f5f9" />
-      </group>
+      {!esp01 && (
+        <>
+          <StatusLed position={[hx * 0.5, 0.55, hz * 0.6]} color="#38bdf8" test={gpioBit(comp.id, 13)} />
+          <StatusLed position={[hx * 0.5, 0.55, hz * 0.6 - 0.35]} color="#22c55e" test={() => liveSimRef.current !== null} />
+          <group position={[0, 0, esp ? 0 : hz * 0.8]}>
+            <TopLabel lines={[comp.label, def.shortName]} w={2.8} h={0.8} y={0.505} fg="#f1f5f9" />
+          </group>
+        </>
+      )}
     </group>
   );
 }

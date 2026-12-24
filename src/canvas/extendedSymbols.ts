@@ -1,4 +1,5 @@
 import type { ComponentDefinition, ComponentTelemetry, PlacedComponent } from '../engine/types.ts';
+import { MONO } from './theme.ts';
 
 /**
  * Renders extended IEEE/ANSI vector schematic symbols and DIP/IC blocks
@@ -38,12 +39,12 @@ export function drawExtendedComponentSymbol(
       ctx.lineTo(8, 10);
       ctx.stroke();
       ctx.fillStyle = '#34d399';
-      ctx.font = 'bold 10px ui-monospace, monospace';
+      ctx.font = `bold 10px ${MONO}`;
       ctx.textAlign = 'left';
       ctx.fillText('+', 10, -18);
       if (telemetry?.socPct !== undefined) {
         ctx.fillStyle = telemetry.socPct > 20 ? '#34d399' : '#f59e0b';
-        ctx.font = 'bold 9px ui-monospace, monospace';
+        ctx.font = `bold 9px ${MONO}`;
         ctx.textAlign = 'center';
         ctx.fillText(`${Math.round(telemetry.socPct)}%`, 0, -24);
       }
@@ -139,7 +140,7 @@ export function drawExtendedComponentSymbol(
       ctx.stroke();
       if (comp.type === 'ptc_fuse') {
         ctx.fillStyle = '#fbbf24';
-        ctx.font = 'bold 7.5px ui-monospace, monospace';
+        ctx.font = `bold 7.5px ${MONO}`;
         ctx.textAlign = 'center';
         ctx.fillText('PTC', 0, -15);
       }
@@ -148,33 +149,74 @@ export function drawExtendedComponentSymbol(
 
     case 'ldr':
     case 'thermistor':
-    case 'varistor':
-    case 'tvs_diode': {
+    case 'varistor': {
+      // IEC resistor body with the mark that says what changes it
       ctx.beginPath();
       ctx.moveTo(-40, 0);
-      ctx.lineTo(-22, 0);
-      ctx.moveTo(22, 0);
+      ctx.lineTo(-20, 0);
+      ctx.moveTo(20, 0);
       ctx.lineTo(40, 0);
       ctx.stroke();
       ctx.fillStyle = '#0c1322';
-      ctx.strokeStyle =
-        comp.type === 'ldr'
-          ? '#fbbf24'
-          : comp.type === 'thermistor'
-            ? '#fb7185'
-            : comp.type === 'tvs_diode'
-              ? '#f43f5e'
-              : '#38bdf8';
+      ctx.strokeStyle = overloaded ? '#ef4444' : comp.type === 'ldr' ? '#fbbf24' : comp.type === 'thermistor' ? '#fb7185' : '#38bdf8';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.roundRect(-22, -12, 44, 24, 3);
+      ctx.roundRect(-20, -8, 40, 16, 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 9px ui-monospace, monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(def.shortName, 0, 0);
+      ctx.beginPath();
+      if (comp.type === 'ldr') {
+        // two arrows of light falling on it
+        for (const x of [-10, 4]) {
+          ctx.moveTo(x - 9, -23);
+          ctx.lineTo(x, -12);
+          ctx.moveTo(x - 6, -13);
+          ctx.lineTo(x, -12);
+          ctx.lineTo(x - 1, -18);
+        }
+      } else {
+        // slanted stroke with a flat foot
+        ctx.moveTo(-22, 15);
+        ctx.lineTo(-13, 15);
+        ctx.lineTo(15, -15);
+      }
+      ctx.stroke();
+      if (comp.type !== 'ldr') {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = `bold 9px ${MONO}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(comp.type === 'thermistor' ? 't°' : 'U', 22, -14);
+      }
+      return true;
+    }
+
+    case 'tvs_diode': {
+      // two zeners back to back
+      ctx.beginPath();
+      ctx.moveTo(-40, 0);
+      ctx.lineTo(-18, 0);
+      ctx.moveTo(18, 0);
+      ctx.lineTo(40, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#0c1322';
+      ctx.strokeStyle = overloaded ? '#ef4444' : '#f43f5e';
+      ctx.lineWidth = 1.8;
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(s * 18, -11);
+        ctx.lineTo(s * 18, 11);
+        ctx.lineTo(0, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(-5, -15);
+      ctx.lineTo(0, -11);
+      ctx.lineTo(0, 11);
+      ctx.lineTo(5, 15);
+      ctx.stroke();
       return true;
     }
 
@@ -299,10 +341,10 @@ export function drawExtendedComponentSymbol(
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#34d399';
-      ctx.font = 'bold 9.5px ui-monospace, monospace';
+      ctx.font = `bold 9.5px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.fillText('BRG', 0, -4);
-      ctx.font = '8px ui-monospace, monospace';
+      ctx.font = `8px ${MONO}`;
       ctx.fillStyle = '#94a3b8';
       ctx.fillText('AC → DC', 0, 10);
       return true;
@@ -328,7 +370,7 @@ export function drawExtendedComponentSymbol(
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 9px ui-monospace, monospace';
+      ctx.font = `bold 9px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(def.shortName, 0, 0);
@@ -359,7 +401,7 @@ export function drawExtendedComponentSymbol(
       ctx.stroke();
       ctx.restore();
       ctx.fillStyle = '#2dd4bf';
-      ctx.font = 'bold 8.5px ui-monospace, monospace';
+      ctx.font = `bold 8.5px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.fillText('OPTO', 0, -14);
       ctx.fillStyle = '#f59e0b';
@@ -384,13 +426,13 @@ export function drawExtendedComponentSymbol(
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#fdba74';
-      ctx.font = 'bold 10px ui-monospace, monospace';
+      ctx.font = `bold 10px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(def.shortName, 0, -4);
       const rpmVal = telemetry?.motorRpm ?? 0;
       ctx.fillStyle = '#00f0ff';
-      ctx.font = '8.5px ui-monospace, monospace';
+      ctx.font = `8.5px ${MONO}`;
       ctx.fillText(comp.type === 'servo_motor' ? `${rpmVal}°` : `${rpmVal} RPM`, 0, 10);
       return true;
     }
@@ -419,7 +461,7 @@ export function drawExtendedComponentSymbol(
       ctx.stroke();
 
       ctx.fillStyle = '#94a3b8';
-      ctx.font = '7.5px ui-monospace, monospace';
+      ctx.font = `7.5px ${MONO}`;
       ctx.textBaseline = 'middle';
       for (const p of def.pins) {
         if (p.dx <= -def.width / 2 + 2) {
@@ -438,10 +480,10 @@ export function drawExtendedComponentSymbol(
       }
 
       ctx.fillStyle = '#38bdf8';
-      ctx.font = 'bold 9.5px ui-monospace, monospace';
+      ctx.font = `bold 9.5px ${MONO}`;
       ctx.textAlign = 'center';
       if (comp.props.deviceId === 'ws2812b') {
-        const col = String(comp.props.colorHex ?? '#00f0ff');
+        const col = telemetry?.rgb ?? String(comp.props.colorHex ?? '#00f0ff');
         ctx.fillStyle = col;
         ctx.beginPath();
         ctx.arc(0, -10, 7, 0, Math.PI * 2);

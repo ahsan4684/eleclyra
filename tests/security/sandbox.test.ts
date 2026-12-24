@@ -97,6 +97,37 @@ describe('custom IC script sandbox: escape attempts', () => {
   });
 });
 
+describe('custom IC script sandbox: tampering with shared builtins', () => {
+  it.each([
+    [`Object.getPrototypeOf([]).join = () => 'x';`, 'Array.prototype.join'],
+    [`Object.getPrototypeOf([])[Symbol.iterator] = function () { return null; };`, 'Array.prototype[Symbol.iterator]'],
+    [`Object.getPrototypeOf([][Symbol.iterator]()).next = () => ({ done: true });`, '[][Symbol.iterator]().next'],
+    [`Object.getPrototypeOf(/a/).test = () => false;`, 'RegExp.prototype.test'],
+    [`Object.getPrototypeOf('').slice = () => 'x';`, 'String.prototype.slice'],
+    [`Math.random = () => 0;`, 'Math.random'],
+  ])('is undone before the next compile: %s', (source, path) => {
+    const { run, evaluate } = fakeWorker();
+    evaluate(`globalThis.original = ${path}`);
+    run(source);
+    expect(evaluate(`${path} === original`)).toBe(false);
+    run('return 1;');
+    expect(evaluate(`${path} === original`)).toBe(true);
+  });
+
+  it('removes added properties, even ones aimed at property descriptors', () => {
+    const { run, evaluate } = fakeWorker();
+    run(`Object.getPrototypeOf({}).get = () => 1; Object.getPrototypeOf([]).extra = 1;`);
+    expect(run('return 2;')).toBe(2);
+    expect(evaluate(`'get' in {} || 'extra' in []`)).toBe(false);
+  });
+
+  it('refuses to compile once tampering cannot be undone', () => {
+    const { run } = fakeWorker();
+    run(`Object.defineProperty(Object.getPrototypeOf([]), 'join', { value: 1, writable: false, configurable: false });`);
+    expect(() => run('return 1;')).toThrow(/permanently altered/);
+  });
+});
+
 describe('custom IC script sandbox: bounded execution', () => {
   it.each([
     'while (true) {}',

@@ -9,7 +9,7 @@
  * Timing model (all values are real µs × timeScale):
  *  - reset: master low ≥ 380µs → after release the target waits 30µs, then pulls low for 120µs (presence)
  *  - write slot: the line is sampled 30µs after the falling edge (still low → 0, already released → 1)
- *  - read slot: to send a 0 the target holds the line low until 60µs after the falling edge
+ *  - read slot: to send a 0 the target holds the line low until 45µs after the falling edge
  */
 export interface OneWireHandler {
   /** Reset pulse recognised (device returns to ROM-command state) */
@@ -73,7 +73,7 @@ export class OneWireTarget {
       this.sampled = false;
       if (this.handler.expectsRead()) {
         this.slot = 'read';
-        if (this.handler.txBit() === 0) this.holdLowUntil = t + this.us(60);
+        if (this.handler.txBit() === 0) this.holdLowUntil = t + this.us(45);
       } else {
         this.slot = 'write';
       }

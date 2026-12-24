@@ -8,6 +8,10 @@ export type McuArchitectureId =
   | 'avr_mega'
   | 'avr_leonardo'
   | 'avr_attiny85'
+  | 'avr_atmega32'
+  | 'avr_atmega16'
+  | 'avr_atmega8'
+  | 'avr_atmega2560'
   | 'arm_rp2040'
   | 'esp32'
   | 'esp32_s3'
@@ -42,6 +46,8 @@ export interface McuPinMappingEntry {
   adcChannel?: number;
   pwmChannel?: number;
   roles: PinProtocolRole[];
+  /** A second header pin on the same GPIO (e.g. SDA = D2): only used while it is wired */
+  alias?: boolean;
 }
 
 export interface FirmwareBinaryPayload {
@@ -78,6 +84,17 @@ export abstract class VirtualMCU {
   abstract step(dtSec: number): void;
   abstract getMnaDrivers(comp: PlacedComponent, netlist: CompiledNetlist): MixedSignalDriver[];
   abstract getTelemetry(): McuTelemetry;
+
+  /** Addressable LED data a sketch has sent out, as 0xRRGGBB per pixel */
+  ledStrips(): Array<{ pinId: string; pixels: number[] }> {
+    return [];
+  }
+
+  /** A different chip: forget what was kept across restarts */
+  eraseEeprom(): void {}
+
+  /** Bytes typed into the serial monitor, delivered to the chip's UART RX */
+  serialWrite(_text: string): void {}
 
   /**
    * Shared helper: maps a netlist pin node index to a CMOS high/low Schmitt digital level

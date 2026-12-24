@@ -1,11 +1,12 @@
 import type { FpgaTelemetry, LogicValue, PlacedComponent } from '../types.ts';
 import {
+  expandVerilogPorts,
   parseFpgaBoardConfig,
   resolveFpgaPinBindings,
   type FpgaBoardConfig,
   type FpgaPinBinding,
 } from './boards.ts';
-import { FpgaInstance } from './verilog.ts';
+import { FpgaInstance, type VerilogError } from './verilog.ts';
 
 /**
  * stateful virtual FPGA device controller wrapping a synthesized FpgaInstance,
@@ -19,6 +20,8 @@ export class FpgaDevice {
   public boardConfig: FpgaBoardConfig;
   public bindings: FpgaPinBinding[] = [];
   private bindingByPin = new Map<string, FpgaPinBinding>();
+  /** Port bits that no board pin could take */
+  private unboundPorts: string[] = [];
 
   constructor(comp: PlacedComponent) {
     this.source = String(comp.props.verilog ?? '');
@@ -48,6 +51,22 @@ export class FpgaDevice {
     for (const b of this.bindings) {
       this.bindingByPin.set(b.pinId, b);
     }
+    const bound = new Set(this.bindings.map((b) => b.portBit));
+    this.unboundPorts = expandVerilogPorts(this.inst.compiled.ports)
+      .map((b) => b.bitSignal)
+      .filter((name) => !bound.has(name));
+  }
+
+  /** Compiler warnings, plus one for ports that are left unconnected on this board */
+  warnings(): VerilogError[] {
+    const list = [...this.inst.compiled.warnings];
+    const n = this.unboundPorts.length;
+    if (n > 0) {
+      const names = this.unboundPorts.slice(0, 8).join(', ') + (n > 8 ? ', ...' : '');
+      const message = `${n} port bit(s) have no pin on this board and are not connected: ${names}`;
+      list.push({ line: 1, col: 1, message });
+    }
+    return list;
   }
 
   reset(): void {
@@ -165,7 +184,10 @@ export class FpgaDevice {
     return mask & 0x0f;
   }
 
-  buildTelemetry(comp: PlacedComponent, pinStates: Record<string, LogicValue>): FpgaTelemetry {
+  buildTelemetry(
+    comp: PlacedComponent,
+    pinStates: Record<string, LogicValue>,
+  ): FpgaTelemetry {
     const regValues: Record<string, number> = {};
     for (const [name, decl] of this.inst.compiled.signals) {
       if (decl.kind === 'reg' || decl.direction === 'output' || decl.direction === 'inout') {
@@ -176,6 +198,7 @@ export class FpgaDevice {
     return {
       compiled: this.inst.compiled.errors.length === 0,
       compileErrors: this.inst.compiled.errors,
+      compileWarnings: this.warnings(),
       moduleName: this.inst.compiled.moduleName,
       boardProfile: this.boardConfig.profile.id,
       bankAVccio: this.boardConfig.bankAVccio,
@@ -189,6 +212,7 @@ export class FpgaDevice {
       pinBindings: this.bindings,
       onboardSwitches: Number(comp.props.swMask ?? 0) & 0x0f,
       onboardLeds: this.computeOnboardLeds(),
+      displayLog: [...this.inst.displayLog],
     };
   }
 }

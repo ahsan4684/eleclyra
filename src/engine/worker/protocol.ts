@@ -18,6 +18,7 @@ export type WorkerInMessage =
   | { type: 'reset_sim' }
   | { type: 'flash_mcu'; componentId: string; code: string; mode: 'c' | 'asm'; clockHz: number }
   | { type: 'flash_mcu_binary'; componentId: string; firmware: FirmwareBinaryPayload; clockHz: number }
+  | { type: 'serial_write'; componentId: string; text: string }
   | { type: 'compile_fpga'; componentId: string; verilog: string };
 
 export interface SerializedSimSnapshot {

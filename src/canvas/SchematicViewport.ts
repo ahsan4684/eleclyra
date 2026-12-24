@@ -93,6 +93,13 @@ export class SchematicViewport {
     | { kind: 'pot'; compId: string }
     | { kind: 'pushbutton'; compId: string } = null;
 
+  /** Fingers on the canvas; two of them pinch-zoom and pan */
+  private touches = new Map<number, Point>();
+  private pinching = false;
+  /** A part placed by touch waits for the finger to lift, so a pinch never drops one */
+  private pendingTouchPlace: Point | null = null;
+  private draftBeforeTouch: { points: Point[]; preferHorizontal: boolean } | null = null;
+
   private draftWire: { points: Point[]; preferHorizontal: boolean } | null = null;
   private marqueeRect: { x1: number; y1: number; x2: number; y2: number } | null = null;
   private hoveredCompId: string | null = null;
@@ -101,6 +108,9 @@ export class SchematicViewport {
   private hoverReadout: { worldX: number; worldY: number; text: string } | null = null;
 
   private resizeObserver: ResizeObserver;
+  /** True while the camera is where fitToScreen put it; panning, zooming or editing hands it to the user */
+  private autoFit = false;
+  private refitPending = false;
 
   constructor(canvas: HTMLCanvasElement, callbacks: ViewportCallbacks) {
     this.canvas = canvas;
@@ -109,8 +119,15 @@ export class SchematicViewport {
     this.ctx = context;
     this.cb = callbacks;
 
-    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver = new ResizeObserver((entries) => {
+      if (entries.some((e) => e.target === canvas)) this.handleResize();
+      this.refitIfHidden();
+    });
     this.resizeObserver.observe(canvas);
+    // panels and docks opening shrink the free board, not the canvas itself
+    for (const el of canvas.ownerDocument.querySelectorAll('[data-canvas-aperture], [data-canvas-free]')) {
+      this.resizeObserver.observe(el);
+    }
     this.handleResize();
 
     this.attachEvents();
@@ -151,14 +168,13 @@ export class SchematicViewport {
     this.camera.panX = cx - (cx - this.camera.panX) * scale;
     this.camera.panY = cy - (cy - this.camera.panY) * scale;
     this.camera.zoom = nextZoom;
+    this.autoFit = false;
   }
 
-  public fitToScreen(): void {
+  /** World rectangle around everything drawn, or null for an empty board */
+  private contentBounds(): { minX: number; minY: number; maxX: number; maxY: number } | null {
     const doc = this.cb.getDocument();
-    if (doc.components.length === 0 && doc.wires.length === 0) {
-      this.camera = { panX: this.width * 0.35, panY: this.height * 0.35, zoom: 1 };
-      return;
-    }
+    if (doc.components.length === 0 && doc.wires.length === 0) return null;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -178,6 +194,38 @@ export class SchematicViewport {
         maxY = Math.max(maxY, p.y);
       }
     }
+    return { minX, minY, maxX, maxY };
+  }
+
+  /** Re-fits only if the user has not moved the view and the circuit no longer shows completely */
+  private refitIfHidden(): void {
+    if (!this.autoFit) return;
+    // never move the board under a pressed pointer or a half-drawn wire
+    if (this.dragMode || this.draftWire) {
+      this.refitPending = true;
+      return;
+    }
+    this.refitPending = false;
+    const b = this.contentBounds();
+    if (!b) return;
+    const view = this.visibleArea();
+    const { panX, panY, zoom } = this.camera;
+    const hidden =
+      b.minX * zoom + panX < view.x - 4 ||
+      b.minY * zoom + panY < view.y - 4 ||
+      b.maxX * zoom + panX > view.x + view.width + 4 ||
+      b.maxY * zoom + panY > view.y + view.height + 4;
+    if (hidden) this.fitToScreen();
+  }
+
+  public fitToScreen(): void {
+    this.autoFit = true;
+    const bounds = this.contentBounds();
+    if (!bounds) {
+      this.camera = { panX: this.width * 0.35, panY: this.height * 0.35, zoom: 1 };
+      return;
+    }
+    const { minX, minY, maxX, maxY } = bounds;
     const pad = 50;
     const bw = Math.max(120, maxX - minX + pad * 2);
     const bh = Math.max(120, maxY - minY + pad * 2);
@@ -189,16 +237,13 @@ export class SchematicViewport {
     this.camera.panY = view.y + (view.height - (minY + maxY) * zoom) / 2;
   }
 
-  /** Canvas rectangle left free by the panels, taken from where the drawing tools sit between them */
+  /** Canvas rectangle left free by the panels: the empty spacer between the drawing tools and the hint row */
   private visibleArea(): { x: number; y: number; width: number; height: number } {
-    const full = { x: 0, y: 0, width: this.width, height: this.height };
-    const tools = this.canvas.ownerDocument.querySelector('[data-canvas-aperture]');
-    if (!tools) return full;
-    const area = tools.getBoundingClientRect();
     const own = this.canvas.getBoundingClientRect();
-    // too small to be useful (narrow window with every panel open): keep the whole canvas
-    if (area.width < 240 || area.height < 200) return full;
-    return { x: area.left - own.left, y: area.top - own.top + 50, width: area.width, height: area.height - 90 };
+    const free = this.canvas.ownerDocument.querySelector('[data-canvas-free]')?.getBoundingClientRect();
+    // too small to be useful (short window with the dock open): keep the whole canvas
+    if (!free || free.width < 200 || free.height < 100) return { x: 0, y: 0, width: this.width, height: this.height };
+    return { x: free.left - own.left, y: free.top - own.top, width: free.width, height: free.height };
   }
 
   public getCamera(): ViewportCamera {
@@ -211,6 +256,7 @@ export class SchematicViewport {
       panY: cam.panY,
       zoom: Math.max(MIN_ZOOM, Math.min(3.5, cam.zoom)),
     };
+    this.autoFit = false;
   }
 
   public rotatePlacement(): void {
@@ -219,6 +265,14 @@ export class SchematicViewport {
 
   private onPointerDown = (e: PointerEvent) => {
     this.canvas.focus();
+    if (e.pointerType === 'touch') {
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.touches.size > 1) {
+        this.startPinch();
+        return;
+      }
+      this.draftBeforeTouch = this.draftWire;
+    }
     const doc = this.cb.getDocument();
     const rect = this.canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -240,6 +294,7 @@ export class SchematicViewport {
     const tool = this.cb.getTool();
     if (e.button === 1 || (e.button === 0 && (this.spaceHeld || tool === 'pan'))) {
       this.canvas.setPointerCapture(e.pointerId);
+      this.autoFit = false;
       this.dragMode = {
         kind: 'pan',
         startSX: sx,
@@ -257,7 +312,9 @@ export class SchematicViewport {
     // Place mode
     if (tool === 'place' && placingType) {
       const snapped = snapPoint(world);
-      this.cb.onAddComponent(placingType, snapped.x, snapped.y, this.placeRotation);
+      this.autoFit = false;
+      if (e.pointerType === 'touch') this.pendingTouchPlace = snapped;
+      else this.cb.onAddComponent(placingType, snapped.x, snapped.y, this.placeRotation);
       return;
     }
 
@@ -299,6 +356,7 @@ export class SchematicViewport {
       const combined = simplifyPolyline([...this.draftWire.points, ...seg.slice(1)]);
 
       if (pinHit || wireHit) {
+        this.autoFit = false;
         if (combined.length >= 2) this.cb.onAddWire(combined);
         this.draftWire = null;
       } else {
@@ -356,7 +414,7 @@ export class SchematicViewport {
       if (e.shiftKey) {
         if (sel.has(compHit.id)) sel.delete(compHit.id);
         else sel.add(compHit.id);
-        this.cb.onSelect(Array.from(sel), []);
+        this.cb.onSelect(Array.from(sel), Array.from(this.cb.getSelectedWireIds()));
       } else if (!sel.has(compHit.id)) {
         sel.clear();
         sel.add(compHit.id);
@@ -379,7 +437,13 @@ export class SchematicViewport {
     }
 
     if (wireHit) {
-      this.cb.onSelect([], [wireHit.wire.id]);
+      if (e.shiftKey) {
+        const wires = new Set(this.cb.getSelectedWireIds());
+        if (!wires.delete(wireHit.wire.id)) wires.add(wireHit.wire.id);
+        this.cb.onSelect(Array.from(this.cb.getSelectedIds()), Array.from(wires));
+      } else {
+        this.cb.onSelect([], [wireHit.wire.id]);
+      }
       return;
     }
 
@@ -392,7 +456,38 @@ export class SchematicViewport {
     this.marqueeRect = { x1: world.x, y1: world.y, x2: world.x, y2: world.y };
   };
 
+  /** A second finger turns the gesture into zoom / pan and drops whatever the first one started */
+  private startPinch(): void {
+    if (this.dragMode?.kind === 'pushbutton') {
+      this.cb.onToggleInteractiveProp(this.dragMode.compId, 'pressed', false);
+    }
+    this.dragMode = null;
+    this.marqueeRect = null;
+    this.pendingTouchPlace = null;
+    this.draftWire = this.draftBeforeTouch;
+    this.pinching = true;
+    this.autoFit = false;
+  }
+
+  private pinchMove(e: PointerEvent): void {
+    const [a, b] = [...this.touches.values()];
+    this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const [c, d] = [...this.touches.values()];
+    if (!a || !b || !c || !d) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const before = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top };
+    const after = { x: (c.x + d.x) / 2 - rect.left, y: (c.y + d.y) / 2 - rect.top };
+    const spread = Math.hypot(a.x - b.x, a.y - b.y);
+    if (spread > 0) this.zoomBy(Math.hypot(c.x - d.x, c.y - d.y) / spread, before);
+    this.camera.panX += after.x - before.x;
+    this.camera.panY += after.y - before.y;
+  }
+
   private onPointerMove = (e: PointerEvent) => {
+    if (this.pinching) {
+      if (this.touches.has(e.pointerId)) this.pinchMove(e);
+      return;
+    }
     const doc = this.cb.getDocument();
     const sim = this.cb.getSimData();
     const rect = this.canvas.getBoundingClientRect();
@@ -436,6 +531,7 @@ export class SchematicViewport {
           for (const [id, orig] of this.dragMode.origPositions) {
             moves.push({ id, x: orig.x + dx, y: orig.y + dy });
           }
+          this.autoFit = false;
           this.cb.onMoveComponents(moves, commitHistory);
         }
         return;
@@ -494,6 +590,18 @@ export class SchematicViewport {
     if (this.canvas.hasPointerCapture(e.pointerId)) {
       this.canvas.releasePointerCapture(e.pointerId);
     }
+    this.touches.delete(e.pointerId);
+    if (this.pinching) {
+      // stays a pinch until every finger is up
+      if (this.touches.size === 0) this.pinching = false;
+      return;
+    }
+    if (this.pendingTouchPlace) {
+      const at = this.pendingTouchPlace;
+      const type = this.cb.getPlacingType();
+      this.pendingTouchPlace = null;
+      if (type && e.type !== 'pointercancel') this.cb.onAddComponent(type, at.x, at.y, this.placeRotation);
+    }
     if (!this.dragMode) return;
 
     if (this.dragMode.kind === 'pushbutton') {
@@ -522,6 +630,8 @@ export class SchematicViewport {
     }
 
     this.dragMode = null;
+    // a panel that opened while the button was down (selecting a part) is applied now
+    if (this.refitPending) requestAnimationFrame(() => this.refitIfHidden());
   };
 
   private onWheel = (e: WheelEvent) => {
@@ -545,6 +655,11 @@ export class SchematicViewport {
     if (e.code === 'Space') {
       this.spaceHeld = false;
     }
+  };
+
+  /** Alt-Tab swallows the Space keyup, which would leave every click panning */
+  private onBlur = () => {
+    this.spaceHeld = false;
   };
 
   private onContextMenu = (e: MouseEvent) => {
@@ -578,18 +693,30 @@ export class SchematicViewport {
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('pointercancel', this.onPointerUp);
+    window.addEventListener('blur', this.onBlur);
+    this.canvas.style.touchAction = 'none';
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.canvas.addEventListener('contentvisibilityautostatechange', this.onContentVisibilityChange);
+    window.addEventListener('eleclyra:cancel-draft', this.onCancelDraft);
   }
 
+  /** The store asks for a half-drawn wire to be dropped (tool change, delete, load, undo) */
+  private onCancelDraft = () => {
+    this.draftWire = null;
+  };
+
   private detachEvents(): void {
+    window.removeEventListener('eleclyra:cancel-draft', this.onCancelDraft);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
+    window.removeEventListener('blur', this.onBlur);
     this.canvas.removeEventListener('wheel', this.onWheel);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('keydown', this.onKeyDown);

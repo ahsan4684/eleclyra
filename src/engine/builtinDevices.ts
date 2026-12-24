@@ -38,6 +38,24 @@ function mcuBoardDef(opts: {
   });
 }
 
+/** Adds pins in free slots of a package, so the older pins stay put and saved wires stay attached. */
+function withPins<T extends ComponentDefinition>(def: T, extra: Array<[...PinSpec, side: -1 | 1, dy: number]>): T {
+  const added = extra.map(([id, label, domain, direction, side, dy]) => ({ id, label, domain, direction, dx: (side * def.width) / 2, dy }));
+  return { ...def, pins: [...def.pins, ...added] };
+}
+
+/**
+ * IOREF goes under the last left-hand pin instead of into the pinout table: the table is centred on its
+ * length, so inserting a row there would move every pin that saved wires already end on.
+ */
+function withIoref<T extends ComponentDefinition>(def: T): T {
+  const left = def.pins.filter((p) => p.dx < 0);
+  const last = left[left.length - 1]!;
+  const dy = last.dy + 20;
+  const height = Math.max(def.height, Math.ceil((dy * 2 + 20) / 40) * 40);
+  return { ...def, height, pins: [...def.pins, { id: 'ioref', label: 'IOREF', dx: last.dx, dy, domain: 'analog', direction: 'bidir' }] };
+}
+
 const PULLUP_PROP: PropSchema = { key: 'onboardPullup', label: 'On-board Pull-ups', kind: 'boolean' };
 const i2cPins: PinSpec[] = [
   ['scl', 'SCL', 'digital', 'in'],
@@ -412,6 +430,24 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     defaultClockHz: 16_000_000,
   }),
   mcuBoardDef({
+    id: 'arduino_pro_mini',
+    archetype: 'mcu_avr',
+    mcuArch: 'avr_nano',
+    name: 'Arduino Pro Mini (5V, ATmega328P)',
+    shortName: 'PRO MINI',
+    description: '5 V / 16 MHz Arduino Pro Mini running real avr8js ATmega328P emulation (no USB bridge).',
+    defaultClockHz: 16_000_000,
+  }),
+  mcuBoardDef({
+    id: 'wemos_d1_mini',
+    archetype: 'mcu_rv32',
+    mcuArch: 'esp8266',
+    name: 'Wemos D1 mini (ESP8266)',
+    shortName: 'D1 MINI',
+    description: 'Wemos/LOLIN D1 mini 3.3 V ESP8266 board (D0..D8, A0, TX/RX). Wi-Fi is not simulated.',
+    defaultClockHz: 1_500_000,
+  }),
+  withIoref(mcuBoardDef({
     id: 'arduino_mega',
     archetype: 'mcu_avr',
     mcuArch: 'avr_mega',
@@ -419,7 +455,7 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     shortName: 'MEGA2560',
     description: 'Extended Arduino Mega 2560 microcontroller board running avr8js AVR core.',
     defaultClockHz: 16_000_000,
-  }),
+  })),
   mcuBoardDef({
     id: 'arduino_leonardo',
     archetype: 'mcu_avr',
@@ -792,7 +828,8 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
   }),
   buildDipPackage({
     id: 'joy_xy',
-    archetype: 'potentiometer',
+    // not 'potentiometer': the solver stamps that archetype itself and would ignore this part's own model
+    archetype: 'comparator',
     name: 'Analog XY Joystick (KY-023)',
     shortName: 'JOY-XY',
     category: 'interface',
@@ -1010,7 +1047,7 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     ],
     rightPins: [['out', 'VOUT', 'power', 'out']],
   }),
-  buildDipPackage({
+  withPins(buildDipPackage({
     id: 'ne556',
     archetype: 'timer_555',
     name: 'NE556 Dual Precision Timer (DIP-14)',
@@ -1034,7 +1071,10 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
       ['rst2', '2RST', 'digital', 'in'],
       ['out2', '2OUT', 'mixed', 'out'],
     ],
-  }),
+  }), [
+    ['ctrl1', '1CTRL', 'analog', 'bidir', -1, 0],
+    ['ctrl2', '2CTRL', 'analog', 'bidir', 1, 0],
+  ]),
   buildDipPackage({
     id: 'ads1115',
     archetype: 'adc_ic',
@@ -1114,7 +1154,7 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
   ...PROTOCOL_PART_DEFS,
 
   // ==================== 74xx & 40xx DIGITAL LOGIC ====================
-  buildDipPackage({
+  withPins(buildDipPackage({
     id: 'ic_74hc595',
     archetype: 'counter4',
     name: '74HC595 8-Bit Shift Register',
@@ -1141,7 +1181,9 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
       ['q6', 'Q6', 'digital', 'out'],
       ['q7', 'Q7', 'digital', 'out'],
     ],
-  }),
+  }), [
+    ['q7s', "Q7'", 'digital', 'out', 1, 0],
+  ]),
   buildDipPackage({
     id: 'ic_74hc165',
     archetype: 'counter4',
@@ -1293,7 +1335,7 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     ],
     defaultProps: { pinoutRev: 2 },
   }),
-  buildDipPackage({
+  withPins(buildDipPackage({
     id: 'ic_cd4026',
     archetype: 'counter4',
     name: 'CD4026 Decade Counter + 7-Seg Decoder',
@@ -1316,7 +1358,10 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
       ['g', 'g', 'digital', 'out'],
       ['co', 'CO', 'digital', 'out'],
     ],
-  }),
+  }), [
+    ['deo', 'DEO', 'digital', 'out', -1, 0],
+    ['ucs', 'UCS', 'digital', 'out', 1, 0],
+  ]),
 
   // ---- Analog sensors & amplifiers with real transfer functions ----
   buildDipPackage({
@@ -1451,7 +1496,43 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     mcuArch: 'avr_atmega328p',
     name: 'ATmega328P-PU (bare DIP-28 chip)',
     shortName: 'M328P',
-    description: 'Bare ATmega328P / 168 / 88 DIP-28 microcontroller on the instruction-accurate avr8js ATmega328P core, Arduino pin naming (PD0..PD7=D0..D7, PB0..PB5=D8..D13, PC0..PC5=A0..A5). Sibling parts (168/88/8) run on the same core: flash/RAM sizes and peripheral differences are not modelled.',
+    description: 'Bare ATmega328P / 168 / 88 DIP-28 microcontroller on the instruction-accurate avr8js ATmega328P core, Arduino pin naming (PD0..PD7=D0..D7, PB0..PB5=D8..D13, PC0..PC5=A0..A5). Sibling parts (168/88) run on the same core: flash/RAM sizes are not modelled.',
+    defaultClockHz: 16_000_000,
+  }),
+  mcuBoardDef({
+    id: 'atmega32a_dip',
+    archetype: 'mcu_avr',
+    mcuArch: 'avr_atmega32',
+    name: 'ATmega32A (40-pin DIP)',
+    shortName: 'M32A',
+    description: 'ATmega32A-PU DIP-40 AVR in datasheet pin order: ports PA (ADC0-7), PB, PC, PD, 32 I/O. Sketch pin numbers follow MightyCore "standard": PB0-7 = 0-7, PD0-7 = 8-15 (RX 8, TX 9), PC0-7 = 16-23 (SCL 16, SDA 17), PA0-7 = A0-A7 (24-31); LED_BUILTIN = 0. RESET, XTAL and AREF are wireable only.',
+    defaultClockHz: 16_000_000,
+  }),
+  mcuBoardDef({
+    id: 'atmega16a_dip',
+    archetype: 'mcu_avr',
+    mcuArch: 'avr_atmega16',
+    name: 'ATmega16A (40-pin DIP)',
+    shortName: 'M16A',
+    description: 'ATmega16A-PU DIP-40 AVR, same pinout and register map as the ATmega32A (MightyCore "standard" sketch numbering). The smaller 16 KB flash and 1 KB SRAM limits are not enforced.',
+    defaultClockHz: 16_000_000,
+  }),
+  mcuBoardDef({
+    id: 'atmega8a_dip',
+    archetype: 'mcu_avr',
+    mcuArch: 'avr_atmega8',
+    name: 'ATmega8A (28-pin DIP)',
+    shortName: 'M8A',
+    description: 'ATmega8A-PU DIP-28 AVR with Arduino pin numbering (PD0..PD7=D0..D7, PB0..PB5=D8..D13, PC0..PC5=A0..A5). Its registers differ from the ATmega328P, so build .hex files for atmega8.',
+    defaultClockHz: 8_000_000,
+  }),
+  mcuBoardDef({
+    id: 'atmega2560_tqfp',
+    archetype: 'mcu_avr',
+    mcuArch: 'avr_atmega2560',
+    name: 'ATmega2560 (bare TQFP-100 chip)',
+    shortName: 'M2560',
+    description: 'ATmega2560-16AU in TQFP-100 datasheet pin order, ports PA-PL. Arduino Mega 2560 pin numbers (D0-D53, A0-A15) are printed on the pins the Mega brings out; the remaining port pins are reachable through their port registers.',
     defaultClockHz: 16_000_000,
   }),
   mcuBoardDef({

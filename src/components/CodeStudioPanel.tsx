@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Code2,
   Cpu,
+  Download,
+  FolderOpen,
   Play,
   RotateCcw,
   Server,
@@ -21,15 +23,22 @@ import {
 } from '../engine/fpga/verilog.ts';
 import { expandVerilogPorts } from '../engine/fpga/boards.ts';
 import { buildDefaultAvrBlinkHex } from '../engine/mcu/avrInstance.ts';
-import { encodeBytesToBase64 } from '../engine/mcu/firmwareParsers.ts';
+import { asmChipFor, assembleAvr } from '../code/avrAsm.ts';
+import { buildIntelHex, encodeBytesToBase64 } from '../engine/mcu/firmwareParsers.ts';
 import {
   componentTypeToArchId,
+  type McuComponentType,
   getMcuDescriptor,
   isMcuComponentType,
 } from '../engine/mcu/registry.ts';
 import { buildDefaultRp2040BlinkBin } from '../engine/mcu/rp2040Instance.ts';
 import type { FirmwareBinaryPayload } from '../engine/mcu/virtualMcu.ts';
+import { isDemoSource } from '../engine/mcu/sketchMcu.ts';
+import DebuggerPanel from './DebuggerPanel.tsx';
 import { useCircuitStore } from '../store/circuitStore.ts';
+import BlocksEditor from './BlocksEditor.tsx';
+import { pythonTemplate } from '../python/boards.ts';
+import { compilePython } from '../python/compile.ts';
 import { LIMITS } from '../security/limits.ts';
 import { parseJsonSafe } from '../security/safeJson.ts';
 
@@ -74,9 +83,46 @@ const ABI_NAMES = [
   's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6',
 ];
 
+const MAX_SOURCE_BYTES = 200 * 1024;
+const MCU_SOURCE_EXTS = ['py', 'ino', 'c', 'cpp', 'cc', 'h', 'hpp', 's', 'asm'];
+const FPGA_SOURCE_EXTS = ['v', 'sv', 'vh', 'svh'];
+
+/** AVR assembly, recognised by its mnemonics (the chip's `mode` turns into 'hex' once it is flashed) */
+const looksLikeAvrAsm = (src: string) => !/[{}]/.test(src) && /^\s*(ldi|sbi|cbi|rjmp|sts|out|\.equ|\.org|\.def)\b/m.test(src);
+
+const FIRMWARE_EXTS = ['hex', 'ihex', 'elf', 'bin'];
+
+/** Input line of the serial monitor; sends a newline like the Arduino IDE's default */
+function SerialInput({ compId }: { compId: string }) {
+  const sendSerial = useCircuitStore((s) => s.sendSerial);
+  const [text, setText] = useState('');
+  return (
+    <form
+      className="flex gap-1 border-t border-slate-800 p-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        sendSerial(compId, `${text}\n`);
+        setText('');
+      }}
+    >
+      <input
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-label="Serial input"
+        placeholder="Type a message for Serial RX"
+        className="min-w-0 flex-1 rounded bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-200"
+      />
+      <button type="submit" className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-slate-700">
+        Send
+      </button>
+    </form>
+  );
+}
+
 export default function CodeStudioPanel() {
   const uid = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const sourceInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
 
   const document = useCircuitStore((s) => s.document);
@@ -104,10 +150,16 @@ export default function CodeStudioPanel() {
 
   const [draftCode, setDraftCode] = useState('');
   const [mcuMode, setMcuMode] = useState<'c' | 'asm'>('c');
+  const [pyMode, setPyMode] = useState(false);
+  const [pyErrors, setPyErrors] = useState<Array<{ line: number; col: number; message: string }>>([]);
+  // unsaved text of the other language while switching between C and Python
+  const otherDraft = useRef<string | null>(null);
   const [bottomTab, setBottomTab] = useState<'console' | 'disasm' | 'regs' | 'pins'>('console');
   const activeMcuTab = bottomTab === 'disasm' || bottomTab === 'regs' ? bottomTab : 'console';
   const activeFpgaTab = bottomTab === 'pins' ? 'pins' : 'console';
   const [showEndpointCfg, setShowEndpointCfg] = useState(false);
+  const [debugging, setDebugging] = useState(false);
+  const [showBlocks, setShowBlocks] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<{
     kind: 'idle' | 'busy' | 'ok' | 'err';
     message: string;
@@ -116,24 +168,42 @@ export default function CodeStudioPanel() {
   // Sync draft editor buffer when switching target IC or preset
   useEffect(() => {
     setRemoteStatus({ kind: 'idle', message: '' });
+  }, [targetComp?.id]);
+
+  useEffect(() => {
+    setPyMode(false);
+    setPyErrors([]);
+    otherDraft.current = null;
     if (!targetComp) {
       setDraftCode('');
       return;
     }
     if (isMcuComponentType(targetComp.type)) {
-      setDraftCode(String(targetComp.props.code ?? ''));
+      // show the Python source only while the flashed sketch is still the one generated from it
+      const py = String(targetComp.props.python ?? '');
+      const arch = componentTypeToArchId(targetComp.type, targetComp.props);
+      const isPy = py !== '' && compilePython(py, arch).code === targetComp.props.code;
+      setPyMode(isPy);
+      setDraftCode(isPy ? py : String(targetComp.props.code ?? ''));
       setMcuMode(targetComp.props.mode === 'asm' ? 'asm' : 'c');
     } else {
       setDraftCode(String(targetComp.props.verilog ?? ''));
     }
-  }, [targetComp?.id, targetComp?.props.code, targetComp?.props.verilog, targetComp?.props.mode]);
+  }, [targetComp?.id, targetComp?.props.code, targetComp?.props.verilog, targetComp?.props.mode, targetComp?.props.python]);
 
+  // Sketches run on the built-in core on every board; uploaded binaries and the demo firmware do not
+  const canDebug =
+    isMcuTarget &&
+    targetComp !== null &&
+    !targetComp.props.firmwareData &&
+    (targetComp.type === 'mcu_rv32' || !isDemoSource(String(targetComp.props.code ?? '')));
   const mcuTel = isMcuTarget && targetComp ? mcuStates[targetComp.id] : undefined;
   const fpgaTel = targetComp?.type === 'fpga' ? fpgaStates[targetComp.id] : undefined;
   const compileErrors = isMcuTarget
-    ? (mcuTel?.compileErrors ?? [])
+    ? (pyErrors.length > 0 ? pyErrors : (mcuTel?.compileErrors ?? []))
     : (fpgaTel?.compileErrors ?? []);
-  const isCompiledOk = isMcuTarget ? Boolean(mcuTel?.compiled) : Boolean(fpgaTel?.compiled);
+  const compileWarnings = isMcuTarget ? [] : (fpgaTel?.compileWarnings ?? []);
+  const isCompiledOk = isMcuTarget ? pyErrors.length === 0 && Boolean(mcuTel?.compiled) : Boolean(fpgaTel?.compiled);
 
   // Sync Monaco squiggle error markers
   useEffect(() => {
@@ -163,6 +233,19 @@ export default function CodeStudioPanel() {
     }
     if (!isMcuComponentType(targetComp.type)) return;
 
+    if (pyMode) {
+      const result = compilePython(draftCode, componentTypeToArchId(targetComp.type, targetComp.props));
+      setPyErrors(result.errors);
+      if (!result.ok) {
+        setRemoteStatus({ kind: 'idle', message: '' });
+        return;
+      }
+      updateComponentProp(targetComp.id, 'python', draftCode);
+      flashMcuCode(targetComp.id, result.code, 'c');
+      setRemoteStatus({ kind: 'idle', message: result.warnings[0] ?? '' });
+      return;
+    }
+
     // 1. Direct Intel HEX pasted in editor works offline for all MCU cores
     if (draftCode.trim().startsWith(':')) {
       flashMcuBinary(targetComp.id, {
@@ -174,9 +257,38 @@ export default function CodeStudioPanel() {
       return;
     }
 
+    // AVR / Pico assembly: assembled here for ATmega328P boards, never sent to a C compiler
+    if (targetComp.type !== 'mcu_rv32' && (mcuMode === 'asm' || looksLikeAvrAsm(draftCode))) {
+      const asmChip = asmChipFor(componentTypeToArchId(targetComp.type, targetComp.props));
+      if (!asmChip) {
+        setRemoteStatus({
+          kind: 'err',
+          message: 'Assembly is built in for AVR and RV32 boards only. For this chip upload a .hex/.elf/.bin.',
+        });
+        return;
+      }
+      const asm = assembleAvr(draftCode, asmChip);
+      const first = asm.errors[0];
+      if (first) {
+        setRemoteStatus({ kind: 'err', message: `Line ${first.line}: ${first.message} (${asm.errors.length} error(s))` });
+        return;
+      }
+      updateComponentProp(targetComp.id, 'code', draftCode); // keeps the source in the circuit
+      flashMcuBinary(targetComp.id, { format: 'hex', data: buildIntelHex(asm.bytes), fileName: 'assembly.hex' });
+      setRemoteStatus({ kind: 'ok', message: `Assembled ${asm.bytes.length} bytes and flashed.` });
+      return;
+    }
+
     // 2. Built-in instant RV32IM local compiler (zero server dependency)
     if (targetComp.type === 'mcu_rv32') {
       flashMcuCode(targetComp.id, draftCode, mcuMode);
+      setRemoteStatus({ kind: 'idle', message: '' });
+      return;
+    }
+
+    // Arduino sketches (setup/loop) run on every board with the built-in compiler
+    if (/\b(setup|loop)\s*\(/.test(draftCode)) {
+      flashMcuCode(targetComp.id, draftCode, 'c');
       setRemoteStatus({ kind: 'idle', message: '' });
       return;
     }
@@ -236,10 +348,8 @@ export default function CodeStudioPanel() {
     }
   };
 
-  const handleUploadFirmware = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !targetComp || !isMcuComponentType(targetComp.type)) return;
+  const uploadFirmware = async (file: File) => {
+    if (!targetComp || !isMcuComponentType(targetComp.type)) return;
 
     if (file.size > LIMITS.maxFirmwareBinaryBytes) {
       setRemoteStatus({ kind: 'err', message: `${file.name} is too large to flash.` });
@@ -263,6 +373,53 @@ export default function CodeStudioPanel() {
     });
   };
 
+  const handleUploadFirmware = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) await uploadFirmware(file);
+  };
+
+  // Loads source text into the editor only; compiling stays a separate, explicit step.
+  // The props sync effect does not re-run here, so the loaded draft is kept.
+  const handleOpenFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !targetComp) return;
+    const ext = file.name.slice(file.name.lastIndexOf('.') + 1).toLowerCase();
+    if (isMcuTarget && FIRMWARE_EXTS.includes(ext)) {
+      await uploadFirmware(file);
+      return;
+    }
+    const reject = (reason: string) =>
+      setRemoteStatus({ kind: 'err', message: `${file.name} ${reason}` });
+    const allowed = isMcuTarget ? MCU_SOURCE_EXTS : FPGA_SOURCE_EXTS;
+    if (ext === 'uf2') return reject('is UF2, which is not supported. Use the .hex, .elf or .bin from the same build.');
+    if (!allowed.includes(ext)) return reject(`cannot be opened for this chip. Use .${allowed.join(' .')}`);
+    if (file.size > MAX_SOURCE_BYTES) return reject('is over the 200 KB limit.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // Control bytes other than tab, newlines and form feed mean this is not text
+    if (bytes.some((b) => b < 9 || (b > 13 && b < 32))) return reject('looks binary, not text.');
+    setDraftCode(new TextDecoder().decode(bytes).replace(/\r\n?/g, '\n'));
+    setPyMode(ext === 'py');
+    setPyErrors([]);
+    if (isMcuTarget) setMcuMode(ext === 's' || ext === 'asm' ? 'asm' : 'c');
+    setRemoteStatus({ kind: 'ok', message: `Opened ${file.name}` });
+  };
+
+  const handleSaveFile = () => {
+    if (!targetComp) return;
+    const ext = !isMcuTarget ? 'v' : pyMode ? 'py' : mcuMode === 'asm' || looksLikeAvrAsm(draftCode) ? 's' : 'ino';
+    const name = `${targetComp.label.replace(/[^\w-]+/g, '_') || 'source'}.${ext}`;
+    const url = URL.createObjectURL(new Blob([draftCode], { type: 'text/plain' }));
+    // `document` is the circuit document in this component, hence window.document
+    const link = window.document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    setRemoteStatus({ kind: 'ok', message: `Saved ${name}` });
+  };
+
   const handleLoadBootDemo = () => {
     if (!targetComp) return;
     if (targetComp.type === 'mcu_avr') {
@@ -283,10 +440,25 @@ export default function CodeStudioPanel() {
   };
 
   const handleModeSwitch = (nextMode: 'c' | 'asm') => {
+    // Re-clicking the active mode must not replace opened source with the template
+    if (nextMode === mcuMode && !pyMode) return;
+    setPyMode(false);
+    setPyErrors([]);
     setMcuMode(nextMode);
     if (nextMode === 'asm' && !draftCode.trim().startsWith(';')) {
       setDraftCode(DEFAULT_ASM_TEMPLATE);
     }
+  };
+
+  const togglePython = () => {
+    const saved = String((pyMode ? targetComp?.props.code : targetComp?.props.python) ?? '');
+    const next = otherDraft.current ?? (pyMode ? saved : saved || pythonTemplate(componentTypeToArchId(targetComp!.type as McuComponentType, targetComp!.props)));
+    otherDraft.current = draftCode;
+    setDraftCode(next);
+    setPyMode(!pyMode);
+    setPyErrors([]);
+    setMcuMode('c');
+    setShowBlocks(false);
   };
 
   return (
@@ -337,15 +509,45 @@ export default function CodeStudioPanel() {
       {targetComp ? (
         <>
           {/* Action Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 bg-slate-950/60 px-3 py-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 bg-slate-950/60 px-2 py-1.5">
             <div className="flex items-center gap-1.5">
+              {isMcuTarget && (
+                <button
+                  type="button"
+                  aria-pressed={showBlocks}
+                  onClick={() => setShowBlocks((v) => !v)}
+                  title="Program this chip with blocks instead of typing"
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                    showBlocks
+                      ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-300'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-cyan-300'
+                  }`}
+                >
+                  Blocks
+                </button>
+              )}
+              {isMcuTarget && (
+                <button
+                  type="button"
+                  aria-pressed={pyMode}
+                  onClick={togglePython}
+                  title="Write MicroPython (a subset); it is translated to C for this board"
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                    pyMode
+                      ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-300'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-cyan-300'
+                  }`}
+                >
+                  Python
+                </button>
+              )}
               {targetComp.type === 'mcu_rv32' ? (
                 <div className="flex rounded border border-slate-700 bg-slate-900 p-0.5 text-[11px]">
                   <button
                     type="button"
                     onClick={() => handleModeSwitch('c')}
-                    className={`rounded px-2 py-0.5 font-medium ${
-                      mcuMode === 'c' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'
+                    className={`rounded px-2 py-0.5 font-medium whitespace-nowrap ${
+                      mcuMode === 'c' && !pyMode ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'
                     }`}
                   >
                     Arduino C
@@ -353,7 +555,7 @@ export default function CodeStudioPanel() {
                   <button
                     type="button"
                     onClick={() => handleModeSwitch('asm')}
-                    className={`rounded px-2 py-0.5 font-medium ${
+                    className={`rounded px-2 py-0.5 font-medium whitespace-nowrap ${
                       mcuMode === 'asm' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'
                     }`}
                   >
@@ -399,7 +601,7 @@ export default function CodeStudioPanel() {
               )}
 
               <span
-                className={`flex items-center gap-1 text-[11px] font-medium ${
+                className={`flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
                   isCompiledOk ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
@@ -419,17 +621,52 @@ export default function CodeStudioPanel() {
               </span>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+              <button
+                type="button"
+                onClick={() => sourceInputRef.current?.click()}
+                disabled={remoteStatus.kind === 'busy'}
+                title={
+                  isMcuTarget
+                    ? 'Open file (.py .ino .c .cpp .h .s .asm, or .hex/.elf/.bin firmware)'
+                    : 'Open file (.v .sv)'
+                }
+                aria-label="Open file"
+                className="rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-cyan-300 disabled:opacity-50"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+              </button>
+              <input
+                ref={sourceInputRef}
+                type="file"
+                accept={(isMcuTarget ? [...MCU_SOURCE_EXTS, ...FIRMWARE_EXTS] : FPGA_SOURCE_EXTS)
+                  .map((x) => `.${x}`)
+                  .join(',')}
+                aria-label="Choose source file to open"
+                className="hidden"
+                onChange={handleOpenFile}
+              />
+              <button
+                type="button"
+                onClick={handleSaveFile}
+                disabled={remoteStatus.kind === 'busy'}
+                title={`Save file (.${!isMcuTarget ? 'v' : pyMode ? 'py' : mcuMode === 'asm' ? 's' : 'ino'})`}
+                aria-label="Save file"
+                className="rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-cyan-300 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+
               {isMcuTarget && (
                 <>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    title="Upload compiled .hex, .elf, or .bin firmware locally"
-                    className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-cyan-400/50 hover:text-cyan-300"
+                    title="Upload compiled firmware (.hex, .elf or .bin) from this computer"
+                    aria-label="Upload firmware"
+                    className="rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-cyan-300"
                   >
-                    <Upload className="h-3 w-3" />
-                    .hex/.elf/.bin
+                    <Upload className="h-3.5 w-3.5" />
                   </button>
                   <input
                     ref={fileInputRef}
@@ -474,7 +711,7 @@ export default function CodeStudioPanel() {
                 type="button"
                 onClick={handleCompile}
                 disabled={remoteStatus.kind === 'busy'}
-                className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold whitespace-nowrap transition disabled:opacity-50 ${
                   isMcuTarget
                     ? 'bg-cyan-500/25 text-cyan-200 hover:bg-cyan-500/35'
                     : 'bg-purple-500/25 text-purple-200 hover:bg-purple-500/35'
@@ -483,6 +720,18 @@ export default function CodeStudioPanel() {
                 <Play className="h-3 w-3" />
                 {isMcuTarget ? 'Compile & Run' : 'Synthesize RTL'}
               </button>
+              {canDebug && (
+                <button
+                  type="button"
+                  onClick={() => setDebugging((v) => !v)}
+                  aria-pressed={debugging}
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
+                    debugging ? 'border-amber-400/60 bg-amber-500/15 text-amber-200' : 'border-slate-700 bg-slate-900 text-slate-300'
+                  }`}
+                >
+                  Debug
+                </button>
+              )}
             </div>
           </div>
 
@@ -522,32 +771,66 @@ export default function CodeStudioPanel() {
             </div>
           )}
 
+          {/* Block editor, in place of the text editor */}
+          {showBlocks && isMcuTarget && (
+            <div className="min-h-0 flex-1">
+              <BlocksEditor
+                key={targetComp.id}
+                value={String(targetComp.props.blocks ?? '')}
+                onChange={(json) => updateComponentProp(targetComp.id, 'blocks', json)}
+                arch={componentTypeToArchId(targetComp.type as Parameters<typeof componentTypeToArchId>[0], targetComp.props)}
+                currentCode={draftCode}
+                onApply={(code) => {
+                  setDraftCode(code);
+                  setPyMode(false);
+                  setPyErrors([]);
+                  setMcuMode('c');
+                  setShowBlocks(false);
+                }}
+                onRun={(code) => {
+                  setDraftCode(code);
+                  setPyMode(false);
+                  setPyErrors([]);
+                  setMcuMode('c');
+                  setRemoteStatus({ kind: 'idle', message: '' });
+                  flashMcuCode(targetComp.id, code, 'c');
+                }}
+              />
+            </div>
+          )}
+
           {/* Monaco Code Editor */}
-          <div className="min-h-0 flex-1">
-            <Editor
-              height="100%"
-              theme="vs-dark"
-              language={
-                targetComp.type === 'fpga'
-                  ? 'systemverilog'
-                  : mcuMode === 'c'
-                    ? 'cpp'
-                    : 'plaintext'
-              }
-              value={draftCode}
-              onChange={(val) => setDraftCode(val ?? '')}
-              onMount={handleMount}
-              options={{
-                fontSize: 12,
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                minimap: { enabled: false },
-                lineNumbersMinChars: 3,
-                scrollBeyondLastLine: false,
-                automaticLayout: true,
-                tabSize: 2,
-                padding: { top: 8 },
-              }}
-            />
+          <div className={showBlocks && isMcuTarget ? 'hidden' : 'min-h-0 flex-1'}>
+            {debugging && canDebug ? (
+              <DebuggerPanel componentId={targetComp.id} source={String(targetComp.props.code ?? '')} />
+            ) : (
+              <Editor
+                height="100%"
+                theme="vs-dark"
+                language={
+                  targetComp.type === 'fpga'
+                    ? 'systemverilog'
+                    : pyMode
+                      ? 'python'
+                      : mcuMode === 'c'
+                      ? 'cpp'
+                      : 'plaintext'
+                }
+                value={draftCode}
+                onChange={(val) => setDraftCode(val ?? '')}
+                onMount={handleMount}
+                options={{
+                  fontSize: 12,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                  minimap: { enabled: false },
+                  lineNumbersMinChars: 3,
+                  scrollBeyondLastLine: false,
+                  automaticLayout: true,
+                  tabSize: 2,
+                  padding: { top: 8 },
+                }}
+              />
+            )}
           </div>
 
           {/* Compile Errors Banner */}
@@ -556,6 +839,16 @@ export default function CodeStudioPanel() {
               {compileErrors.map((err, i) => (
                 <div key={i}>
                   Line {err.line}:{err.col} — {err.message}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {compileWarnings.length > 0 && (
+            <div className="max-h-24 space-y-1 overflow-y-auto border-t border-amber-500/40 bg-amber-950/50 px-3 py-2 font-mono text-[11px] text-amber-200">
+              {compileWarnings.map((w, i) => (
+                <div key={i}>
+                  Warning, line {w.line}: {w.message}
                 </div>
               ))}
             </div>
@@ -707,6 +1000,11 @@ export default function CodeStudioPanel() {
 
               {targetComp.type === 'fpga' && fpgaTel && activeFpgaTab === 'console' && (
                 <div className="space-y-1.5 text-slate-300">
+                  {fpgaTel.displayLog && fpgaTel.displayLog.length > 0 && (
+                    <pre aria-label="Verilog $display output" className="max-h-24 overflow-y-auto whitespace-pre-wrap text-emerald-300">
+                      {fpgaTel.displayLog.join('\n')}
+                    </pre>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2 text-purple-300">
                     <span>
                       {fpgaTel.moduleName}: {fpgaTel.lutCount} LUTs · {fpgaTel.ffCount} DFFs · {fpgaTel.netCount} Nets
@@ -839,6 +1137,7 @@ export default function CodeStudioPanel() {
                 </div>
               )}
             </div>
+            {isMcuTarget && targetComp && mcuTel && activeMcuTab === 'console' && <SerialInput key={targetComp.id} compId={targetComp.id} />}
           </div>
         </>
       ) : (

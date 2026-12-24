@@ -32,11 +32,18 @@ import {
   selectionBox,
 } from './helpers.ts';
 import { BOARD_PIN_Y, BoardPinLabels, BoardPinPost } from './boardPins.tsx';
+import { Designators } from './Designators.tsx';
+import { FramePump } from './FramePump.tsx';
+import { VIEW_DIRECTIONS, contentBox, fitCamera, viewOffsetFor, type ViewPreset } from './framing.ts';
+import { measureFreeRect, useFreeRect } from './freeRect.ts';
+import { ContactShadows, SolderJoints } from './instances.tsx';
+import { detectGfx, type GfxProfile } from './quality.ts';
 import { PartModel } from './PartModel.tsx';
 import { PartActionsContext, type V3 } from './primitives.tsx';
-import { contactShadowTexture, solderGeo, solderHotMat, solderMat, unitPlane, unitSphere } from './materials.ts';
+import { setLowDetail, solderGeo, solderHotMat, unitSphere } from './materials.ts';
 import { Board, SCENE_BG, StudioLights, boardRect } from './Scenery.tsx';
-import { CurrentBeads, getVmax, Junctions, WireLayer } from './WireLayer.tsx';
+import { CurrentBeads, getVmax, Junctions, type PinLifts, WireLayer } from './WireLayer.tsx';
+import { detailFor } from './models/detail.ts';
 
 export interface View3DHandle {
   fitToScreen: () => void;
@@ -46,7 +53,12 @@ export interface View3DHandle {
 }
 
 interface SceneHandle extends View3DHandle {
-  setPreset: (preset: 'iso' | 'top' | 'front') => void;
+  setPreset: (preset: ViewPreset) => void;
+}
+
+interface SceneProps {
+  gfx: GfxProfile;
+  labels: boolean;
 }
 
 interface DefEntry {
@@ -83,6 +95,13 @@ const toWorld = (v: THREE.Vector3): Point => ({ x: v.x * GRID_SIZE, y: v.z * GRI
 
 function HoverTip({ target }: { target: HoverTarget | null }) {
   const ref = useRef<HTMLDivElement>(null);
+  const invalidate = useThree((s) => s.invalidate);
+  useEffect(() => {
+    // the label mounts one frame after it is asked for, then needs another to take its position and text
+    const id = window.setTimeout(() => invalidate(), 30);
+    invalidate();
+    return () => window.clearTimeout(id);
+  }, [target, invalidate]);
   useFrame(() => {
     if (!ref.current || !target) return;
     const t = target.compute();
@@ -107,20 +126,35 @@ function HoverTip({ target }: { target: HoverTarget | null }) {
 /** Never drawn, still ray-cast: the generous click target around each solder joint. */
 const pinHitMat = new THREE.MeshBasicMaterial({ visible: false });
 
-let contactMat: THREE.MeshBasicMaterial | null = null;
-/** Soft fake ambient occlusion under each part (one shared material, no extra render pass). */
-const contactShadowMat = (): THREE.MeshBasicMaterial =>
-  (contactMat ??= new THREE.MeshBasicMaterial({
-    map: contactShadowTexture(),
-    transparent: true,
-    opacity: 0.5,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  }));
-
 const noRaycast = () => null;
+
+/** Pins that sit on a PCB, so their wires have to come over the board instead of under its edge. */
+function boardPinLifts(entries: DefEntry[], customIcs: Parameters<typeof getAllWorldPins>[1]): PinLifts {
+  const lifts: PinLifts = new Map();
+  for (const { comp, def } of entries) {
+    const kind = resolveModelKind(comp, def);
+    const isBoard = kind.startsWith('board_') || kind === 'sensor_module';
+    const detail = detailFor(comp.props.deviceId);
+    if (!isBoard && kind !== 'lcd' && (!detail || detail === 'neopixel')) continue;
+    const box = selectionBox(def);
+    const hx = box.hx / U(1);
+    const hy = box.hz / U(1);
+    const cx = box.cx / U(1);
+    const cy = box.cz / U(1);
+    const a = (comp.rotation * Math.PI) / 180;
+    const cos = Math.round(Math.cos(a));
+    const sin = Math.round(Math.sin(a));
+    const x = comp.x + cx * cos - cy * sin;
+    const y = comp.y + cx * sin + cy * cos;
+    const w = Math.abs(cos) * hx + Math.abs(sin) * hy;
+    const h = Math.abs(sin) * hx + Math.abs(cos) * hy;
+    // header boards end on their gold pin caps; modules on the taller male posts
+    const tip = isBoard ? BOARD_PIN_Y + 0.1 : 1.25;
+    const lift = { x0: x - w, x1: x + w, y0: y - h, y1: y + h, run: tip + 0.3, tip };
+    for (const p of getAllWorldPins(comp, customIcs)) lifts.set(`${p.x},${p.y}`, lift);
+  }
+  return lifts;
+}
 
 interface Component3DProps {
   entry: DefEntry;
@@ -160,28 +194,22 @@ const Component3D = memo(
         }}
         onPointerOut={() => onHover(null)}
       >
-        <mesh
-          position={[box.cx, 0.006, box.cz]}
-          rotation={[-Math.PI / 2, 0, 0]}
-          scale={[box.hx * 2 - 0.3, box.hz * 2 - 0.3, 1]}
-          geometry={unitPlane()}
-          material={contactShadowMat()}
-          raycast={noRaycast}
-          renderOrder={1}
-        />
         <PartModel comp={comp} def={def} />
         {isBoard && <BoardPinLabels def={def} />}
+        {(resolveModelKind(comp, def) === 'lcd' || resolveModelKind(comp, def) === 'sensor_module') && <BoardPinLabels def={def} y={0.44} />}
         {def.pins.map((p) => {
           const hot = pinHover === p.id;
           return (
             <group key={p.id}>
-              <mesh
-                position={[U(p.dx), 0, U(p.dy)]}
-                scale={hot ? 1.4 : 1}
-                geometry={solderGeo()}
-                material={hot ? solderHotMat() : solderMat()}
-                raycast={noRaycast}
-              />
+              {hot && (
+                <mesh
+                  position={[U(p.dx), 0, U(p.dy)]}
+                  scale={1.4}
+                  geometry={solderGeo()}
+                  material={solderHotMat()}
+                  raycast={noRaycast}
+                />
+              )}
               {isBoard && <BoardPinPost x={U(p.dx)} z={U(p.dy)} hot={hot} />}
               <mesh
                 position={[U(p.dx), isBoard ? BOARD_PIN_Y : 0.1, U(p.dy)]}
@@ -221,8 +249,11 @@ const Component3D = memo(
 // Scene
 // ---------------------------------------------------------------------------------------------
 
-const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
-  const { camera, gl } = useThree();
+const Scene = forwardRef<SceneHandle, SceneProps>(function Scene({ gfx, labels }, ref) {
+  const camera = useThree((s) => s.camera);
+  const gl = useThree((s) => s.gl);
+  const size = useThree((s) => s.size);
+  const invalidate = useThree((s) => s.invalidate);
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
 
   const doc = useCircuitStore((s) => s.document);
@@ -242,98 +273,145 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
   const dragRef = useRef<DragState | null>(null);
   const selectedSet = useMemo(() => new Set(selectedCompIds), [selectedCompIds]);
 
+  // an unchanged part keeps its entry object, so editing or dragging one part re-renders only that part
+  const entryCache = useRef(new WeakMap<PlacedComponent, DefEntry>());
   const entries = useMemo<DefEntry[]>(
-    () => doc.components.map((comp) => ({ comp, def: getComponentDef(comp, doc.customIcs) })),
+    () =>
+      doc.components.map((comp) => {
+        const def = getComponentDef(comp, doc.customIcs);
+        let entry = entryCache.current.get(comp);
+        if (!entry || entry.def !== def) entryCache.current.set(comp, (entry = { comp, def }));
+        return entry;
+      }),
     [doc.components, doc.customIcs],
   );
   const entryById = useMemo(() => new Map(entries.map((e) => [e.comp.id, e])), [entries]);
 
   const bounds = useMemo(
-    () => documentBounds(entries.map((e) => ({ x: e.comp.x, y: e.comp.y, def: e.def })), doc.wires),
+    () => documentBounds(entries.map((e) => ({ x: e.comp.x, y: e.comp.y, def: e.def })), doc.wires, 2),
     [entries, doc.wires],
   );
   const boardSize = Math.max(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ, 12);
+  const content = useMemo(() => contentBox(entries, doc.wires), [entries, doc.wires]);
+  const pinLifts = useMemo(() => boardPinLifts(entries, doc.customIcs), [entries, doc.customIcs]);
   const boardCx = (bounds.minX + bounds.maxX) / 2;
   const boardCz = (bounds.minZ + bounds.maxZ) / 2;
   const rect = useMemo(() => boardRect(bounds), [bounds]);
 
   // ----- camera ----------------------------------------------------------------------------
+  const presetRef = useRef<ViewPreset>('iso');
+  /** set once the user orbits / zooms / clicks: from then on nothing re-frames the view behind their back */
+  const userMoved = useRef(false);
+
+  /** Keeps the optical centre in the middle of the area the floating panels leave free. */
+  const applyViewOffset = useCallback(() => {
+    const cam = camera as THREE.PerspectiveCamera;
+    const canvas = gl.domElement;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    const free = measureFreeRect(canvas);
+    if (width > 0 && height > 0) {
+      const off = viewOffsetFor(width, height, free);
+      cam.aspect = width / height;
+      cam.setViewOffset(width, height, off.x, off.y, width, height);
+    } else cam.clearViewOffset();
+    cam.updateProjectionMatrix();
+    return { free, height };
+  }, [camera, gl]);
+
   const frameCamera = useCallback(
-    (preset: 'iso' | 'top' | 'front') => {
+    (preset: ViewPreset) => {
+      presetRef.current = preset;
       const cam = camera as THREE.PerspectiveCamera;
-      const w = bounds.maxX - bounds.minX;
-      const d = bounds.maxZ - bounds.minZ;
-      const fov = (cam.fov * Math.PI) / 180;
-      const aspect = cam.aspect || 1.6;
-      // frame inside the part of the screen the floating panels leave free
-      let crowd = 1;
-      const aperture = document.querySelector('[data-canvas-aperture]')?.getBoundingClientRect();
-      const view = document.querySelector('canvas[aria-label="Schematic Circuit Viewport"]')?.getBoundingClientRect();
-      if (aperture && view && aperture.width >= 240 && view.width > 0) {
-        const shiftX = view.width / 2 - (aperture.left - view.left + aperture.width / 2);
-        const shiftY = view.height / 2 - (aperture.top - view.top + aperture.height / 2);
-        cam.setViewOffset(view.width, view.height, shiftX, shiftY, view.width, view.height);
-        crowd = Math.min(1.7, Math.max(1, view.width / aperture.width));
-      } else {
-        cam.clearViewOffset();
-      }
-      const dist = (Math.max(w / aspect, d, 8) / (2 * Math.tan(fov / 2))) * 1.25 * crowd + 4;
-      const cx = boardCx;
-      const cz = boardCz;
-      const dir =
-        preset === 'top'
-          ? new THREE.Vector3(0, 1, 0.0001)
-          : preset === 'front'
-            ? new THREE.Vector3(0, 0.38, 0.93)
-            : new THREE.Vector3(0.0, 0.8, 0.6);
-      dir.normalize().multiplyScalar(dist);
-      cam.position.set(cx + dir.x, dir.y, cz + dir.z);
+      const { free, height } = applyViewOffset();
+      const fit = fitCamera(content, VIEW_DIRECTIONS[preset], cam.fov, height, free);
+      cam.position.set(...fit.position);
       cam.near = 0.4; // keeps enough depth precision for the thin layers on the board surface
-      cam.far = Math.max(500, dist * 12);
+      cam.far = Math.max(800, fit.distance * 14);
       cam.updateProjectionMatrix();
       const c = controlsRef.current;
       if (c) {
-        c.target.set(cx, 0, cz);
+        c.target.set(...fit.target);
         c.update();
       } else {
-        cam.lookAt(cx, 0, cz);
+        cam.lookAt(...fit.target);
       }
+      invalidate();
     },
-    [camera, bounds, boardCx, boardCz],
+    [camera, content, applyViewOffset, invalidate],
   );
 
   const frameRef = useRef(frameCamera);
   frameRef.current = frameCamera;
 
+  const dolly = useCallback(
+    (factor: number) => {
+      const c = controlsRef.current;
+      if (!c) return;
+      userMoved.current = true;
+      const dir = camera.position.clone().sub(c.target).multiplyScalar(factor);
+      camera.position.copy(c.target.clone().add(dir));
+      c.update();
+    },
+    [camera],
+  );
+
   useImperativeHandle(ref, () => ({
-    fitToScreen: () => frameRef.current('iso'),
-    setPreset: (p) => frameRef.current(p),
-    zoomIn: () => {
-      const c = controlsRef.current;
-      if (!c) return;
-      const dir = camera.position.clone().sub(c.target).multiplyScalar(1 / 1.2);
-      camera.position.copy(c.target.clone().add(dir));
-      c.update();
+    fitToScreen: () => {
+      userMoved.current = false;
+      frameRef.current('iso');
     },
-    zoomOut: () => {
-      const c = controlsRef.current;
-      if (!c) return;
-      const dir = camera.position.clone().sub(c.target).multiplyScalar(1.2);
-      camera.position.copy(c.target.clone().add(dir));
-      c.update();
+    setPreset: (p) => {
+      userMoved.current = false;
+      frameRef.current(p);
     },
+    zoomIn: () => dolly(1 / 1.2),
+    zoomOut: () => dolly(1.2),
     rotatePlacement: () => setPlaceRot((r) => ((r + 90) % 360) as 0 | 90 | 180 | 270),
   }));
 
-  // fit on mount and whenever a new preset circuit is loaded
+  // fit on mount and whenever a new preset circuit is loaded; keep re-fitting for a moment while panels that open
+  // with it (inspector, lazy-loaded code editor) are still changing the free area
   const fittedRef = useRef(false);
   useEffect(() => {
+    userMoved.current = false;
+    let last = '';
+    let id = 0;
+    let started = 0;
+    const step = (now: number) => {
+      started ||= now;
+      const f = measureFreeRect(gl.domElement);
+      const key = `${f.x},${f.y},${f.width},${f.height}`;
+      if (!userMoved.current && key !== last) {
+        last = key;
+        frameRef.current('iso');
+      }
+      if (now - started < 900) id = requestAnimationFrame(step);
+      else {
+        fittedRef.current = true;
+        invalidate();
+      }
+    };
+    id = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(id);
+  }, [activePresetId, gl, invalidate]);
+
+  // window resized: re-frame, unless the user has set up their own view
+  const sizeSeen = useRef('');
+  useEffect(() => {
+    const key = `${size.width}x${size.height}`;
+    const first = sizeSeen.current === '';
+    const changed = sizeSeen.current !== key;
+    sizeSeen.current = key;
+    if (first || !changed) return;
     const id = requestAnimationFrame(() => {
-      frameRef.current('iso');
-      fittedRef.current = true;
+      if (userMoved.current) {
+        applyViewOffset();
+        invalidate();
+      } else frameRef.current(presetRef.current);
     });
     return () => cancelAnimationFrame(id);
-  }, [activePresetId]);
+  }, [size, applyViewOffset, invalidate]);
 
   // ----- pointer → board plane --------------------------------------------------------------
   const raycaster = useMemo(() => new THREE.Raycaster(), []);
@@ -503,6 +581,10 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
     [],
   );
 
+  // read through a ref so that starting a wire does not give every part and wire a new handler
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
   const onPinDown = useCallback(
     (e: ThreeEvent<PointerEvent>, comp: PlacedComponent, pinId: string) => {
       if (e.nativeEvent.button !== 0) return;
@@ -515,10 +597,11 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
       }
       const pt = pinWorld(comp, pinId);
       if (!pt) return;
+      const draft = draftRef.current;
       if (draft) extendDraft(draft, pt, true);
       else setDraft({ points: [pt], preferHorizontal: true });
     },
-    [draft, extendDraft, pinWorld],
+    [extendDraft, pinWorld],
   );
 
   const onWireDown = useCallback(
@@ -530,6 +613,7 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
         st.attachProbe(st.activeProbeIndex, `wire:${wireId}`);
         return;
       }
+      const draft = draftRef.current;
       if (draft || st.tool === 'wire') {
         const world = planePoint(e.nativeEvent.clientX, e.nativeEvent.clientY);
         if (!world) return;
@@ -540,7 +624,7 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
       }
       st.selectItems([], [wireId]);
     },
-    [draft, extendDraft, planePoint],
+    [extendDraft, planePoint],
   );
 
   const onPlaneDown = useCallback(
@@ -659,13 +743,21 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
   // ----- test/debug stats ------------------------------------------------------------------
   const frameCount = useRef(0);
   useFrame(() => {
-    if (++frameCount.current % 20 !== 1) return;
+    frameCount.current++;
     if (!import.meta.env.DEV && !new URLSearchParams(window.location.search).has('e2e')) return;
     const kinds: Record<string, string> = {};
     for (const e of entries) kinds[e.comp.id] = resolveModelKind(e.comp, e.def);
     (window as unknown as { __ELECLYRA_3D__?: unknown }).__ELECLYRA_3D__ = {
       // only "ready" once the initial camera fit has been applied, so projected coordinates are stable
-      ready: fittedRef.current,
+      get ready() {
+        return fittedRef.current;
+      },
+      stats: () => ({
+        frames: frameCount.current,
+        calls: gl.info.render.calls,
+        triangles: gl.info.render.triangles,
+        quality: gfx.quality,
+      }),
       components: entries.length,
       wires: doc.wires.length,
       kinds,
@@ -710,9 +802,10 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
   return (
     <PartActionsContext.Provider value={actions}>
       <color attach="background" args={[SCENE_BG]} />
-      <fog attach="fog" args={[SCENE_BG, boardSize * 2.2, boardSize * 6]} />
-      <StudioLights rect={rect} />
+      <fog attach="fog" args={[SCENE_BG, boardSize * 3 + 60, boardSize * 8 + 180]} />
+      <StudioLights rect={rect} resolution={gfx.envResolution} shadows={gfx.shadows} />
       <Board rect={rect} />
+      <FramePump intervalMs={gfx.frameIntervalMs} shadows={gfx.shadows} scene={doc} />
 
       {/* Invisible interaction plane (place / wire / deselect) */}
       <mesh
@@ -742,14 +835,19 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
         />
       ))}
 
+      <ContactShadows entries={entries} opacity={gfx.shadows ? 0.34 : 0.55} />
+      <SolderJoints entries={entries} customIcs={doc.customIcs} />
+      {labels && <Designators entries={entries} />}
+
       <WireLayer
         wires={doc.wires}
+        lifts={pinLifts}
         selectedWireIds={selectedWireIds}
         hoveredWireId={hoverWire}
         onWireDown={onWireDown}
         onWireHover={onWireHover}
       />
-      <CurrentBeads wires={doc.wires} />
+      <CurrentBeads wires={doc.wires} lifts={pinLifts} />
       <Junctions />
 
       {draft && draftPts.length >= 2 && <Line points={draftPts} color="#facc15" lineWidth={3} dashed dashSize={0.3} gapSize={0.15} />}
@@ -772,8 +870,11 @@ const Scene = forwardRef<SceneHandle>(function Scene(_props, ref) {
         dampingFactor={0.12}
         maxPolarAngle={Math.PI / 2 - 0.02}
         minDistance={3}
-        maxDistance={boardSize * 4}
+        maxDistance={boardSize * 4 + 200}
         zoomToCursor
+        onStart={() => {
+          userMoved.current = true;
+        }}
       />
     </PartActionsContext.Provider>
   );
@@ -794,10 +895,23 @@ function MaxRailLabel() {
   return <span title="Wires turn red at the highest voltage in the circuit">{text} V (max rail)</span>;
 }
 
+const PRESETS: Array<[ViewPreset, string]> = [
+  ['iso', 'Isometric'],
+  ['top', 'Top'],
+  ['front', 'Front'],
+  ['side', 'Side'],
+];
+
 export const View3D = forwardRef<View3DHandle>(function View3D(_props, ref) {
   const sceneRef = useRef<SceneHandle>(null);
-  const tool = useCircuitStore((s) => s.tool);
-  const placingType = useCircuitStore((s) => s.placingType);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const free = useFreeRect(rootRef);
+  const [labels, setLabels] = useState(true);
+  const [gfx] = useState(() => {
+    const profile = detectGfx(window.location.search);
+    setLowDetail(profile?.quality === 'low');
+    return profile;
+  });
 
   useImperativeHandle(ref, () => ({
     fitToScreen: () => sceneRef.current?.fitToScreen(),
@@ -807,61 +921,70 @@ export const View3D = forwardRef<View3DHandle>(function View3D(_props, ref) {
   }));
 
   return (
-    <div className="absolute inset-0 z-0 overflow-hidden bg-[#05080f]" data-testid="view3d-root">
-      <Canvas
-        shadows="percentage"
-        dpr={[1, 2]}
-        camera={{ position: [0, 24, 18], fov: 45, near: 0.4, far: 1000 }}
-        gl={{
-          antialias: true,
-          preserveDrawingBuffer: true,
-          toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.05,
-        }}
-        aria-label="3D Circuit Viewport"
-      >
-        <Scene ref={sceneRef} />
-      </Canvas>
+    <div ref={rootRef} className="absolute inset-0 z-0 overflow-hidden bg-[#05080f]" data-testid="view3d-root">
+      {gfx ? (
+        <Canvas
+          frameloop="demand"
+          shadows={gfx.shadows ? 'percentage' : false}
+          dpr={gfx.dpr}
+          camera={{ position: [0, 24, 18], fov: 45, near: 0.4, far: 1000 }}
+          gl={{
+            antialias: gfx.antialias,
+            preserveDrawingBuffer: true,
+            toneMapping: THREE.ACESFilmicToneMapping,
+            toneMappingExposure: 1.05,
+          }}
+          aria-label="3D Circuit Viewport"
+        >
+          <Scene ref={sceneRef} gfx={gfx} labels={labels} />
+        </Canvas>
+      ) : (
+        <p className="flex h-full items-center justify-center px-6 text-center text-sm text-slate-300">
+          The 3D view needs WebGL, which this browser has turned off. The 2D view works as usual.
+        </p>
+      )}
 
-      {/* View presets */}
-      <div className="pointer-events-none absolute top-16 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5">
-        <div className="glass-panel pointer-events-auto flex items-center gap-1 rounded-full border border-cyan-500/30 px-1.5 py-1 text-[11px] shadow-lg">
-          <span className="px-2 font-bold tracking-wider text-cyan-300">3D</span>
-          {(
-            [
-              ['iso', 'Isometric'],
-              ['top', 'Top'],
-              ['front', 'Front'],
-            ] as const
-          ).map(([k, label]) => (
+      {/* Overlays live inside the area the floating panels leave free, so nothing can cover them */}
+      {gfx && free && (
+        <div
+          className="pointer-events-none absolute z-20 flex flex-col justify-between gap-2 py-1.5"
+          style={{ left: free.x, top: free.y, width: free.width, height: free.height, paddingTop: free.width < 520 ? 48 : undefined }} // clears the Parts / Edit buttons on phones
+        >
+          <div className="glass-panel pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-0.5 self-center rounded-2xl border border-cyan-500/30 px-1.5 py-1 text-[11px] shadow-lg">
+            <span className="px-1.5 font-bold tracking-wider text-cyan-300">3D</span>
+            {PRESETS.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => sceneRef.current?.setPreset(key)}
+                className="rounded-full px-2 py-0.5 font-medium text-slate-200 hover:bg-cyan-500/20 hover:text-cyan-200"
+              >
+                {label}
+              </button>
+            ))}
+            <span className="mx-0.5 h-3 w-px bg-slate-600" />
             <button
-              key={k}
               type="button"
-              onClick={() => sceneRef.current?.setPreset(k)}
-              className="rounded-full px-2.5 py-0.5 font-medium text-slate-200 hover:bg-cyan-500/20 hover:text-cyan-200"
+              aria-pressed={labels}
+              onClick={() => setLabels((on) => !on)}
+              title="Show part names on the board"
+              className={`rounded-full px-2 py-0.5 font-medium hover:bg-cyan-500/20 ${labels ? 'bg-cyan-500/15 text-cyan-200' : 'text-slate-400'}`}
             >
-              {label}
+              Names
             </button>
-          ))}
-        </div>
-        {(tool === 'place' || tool === 'wire' || tool === 'probe') && (
-          <div className="rounded-full border border-cyan-400/40 bg-slate-950/90 px-3.5 py-1 text-[11px] font-medium text-cyan-200 shadow-lg">
-            {tool === 'place' && placingType
-              ? `Click the board to place ${placingType.toUpperCase()} · R rotates · Right-click or Esc to finish`
-              : tool === 'probe'
-                ? 'Click any pin or wire to attach the Oscilloscope probe'
-                : 'Click a pin to start wiring, click empty board to add corners, click another pin to finish · Esc cancels'}
           </div>
-        )}
-      </div>
 
-      {/* Voltage legend */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20 hidden items-center gap-2 rounded-lg border border-slate-700/60 bg-slate-950/80 px-2.5 py-1.5 text-[10px] text-slate-300 lg:flex">
-        <span>0 V</span>
-        <div className="h-2 w-28 rounded-full bg-gradient-to-r from-[#3359bf] via-[#1acdd9] via-60% via-[#f2cc33] to-[#f24033]" />
-        <MaxRailLabel />
-        <span className="ml-2 text-slate-500">Orbit: drag · Pan: right-drag · Zoom: wheel</span>
-      </div>
+          {/* Voltage legend */}
+          {free.height > 190 && (
+            <div className="flex max-w-full items-center gap-2 self-start rounded-lg border border-slate-700/60 bg-slate-950/80 px-2.5 py-1 text-[10px] whitespace-nowrap text-slate-300">
+              <span>0 V</span>
+              <div className="h-2 w-24 min-w-8 shrink rounded-full bg-gradient-to-r from-[#3359bf] via-[#1acdd9] via-60% via-[#f2cc33] to-[#f24033]" />
+              <MaxRailLabel />
+              {free.width > 640 && <span className="ml-2 text-slate-500">Orbit: drag · Pan: right-drag · Zoom: wheel</span>}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 });

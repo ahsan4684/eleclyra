@@ -6,6 +6,7 @@ import {
   Download,
   Globe,
   Layers,
+  PanelLeftClose,
   Plus,
   Search,
   Sparkles,
@@ -79,8 +80,9 @@ export function ComponentPalette() {
     prevCustomCountRef.current = customIcLibrary.length;
   }, [customIcLibrary.length]);
   const setTool = useCircuitStore((s) => s.setTool);
+  const setShowPalette = useCircuitStore((s) => s.setShowPalette);
   const setShowCustomIcStudio = useCircuitStore((s) => s.setShowCustomIcStudio);
-  const registerCustomIc = useCircuitStore((s) => s.registerCustomIc);
+  const importCustomIc = useCircuitStore((s) => s.importCustomIc);
   const deleteCustomIc = useCircuitStore((s) => s.deleteCustomIc);
 
   // Spin up FlexSearch catalog Web Worker cleanly on mount
@@ -154,8 +156,7 @@ export function ComponentPalette() {
   const handleIcText = (txt: string, fileName?: string) => {
     try {
       const ic = parseCustomIcFile(txt);
-      registerCustomIc(ic);
-      setTool('place', 'custom_ic', ic.id);
+      setTool('place', 'custom_ic', importCustomIc(ic));
       setIcStatus(`Loaded ${ic.name} (${ic.packageType.toUpperCase()})`);
     } catch (err) {
       setIcStatus(err instanceof Error ? err.message : `Invalid .ic.json (${fileName ?? 'file'})`);
@@ -262,24 +263,33 @@ export function ComponentPalette() {
     >
       {/* Top Header + Search Bar */}
       <div className="border-b border-slate-800/80 p-2.5">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-bold tracking-widest text-slate-300 uppercase">
+        <div className="mb-2 flex items-center justify-between gap-1 whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => setShowPalette(false)}
+            aria-label="Hide component library"
+            title="Hide component library"
+            className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-200"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+          <div className="flex min-w-0 items-center gap-1">
+            <span className="text-[11px] font-bold tracking-wide text-slate-300 uppercase">
               Library
             </span>
             <span
               data-testid="catalog-count-badge"
-              className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[9px] text-cyan-300 tabular-nums"
-              title={`${ALL_SUBCATEGORIES.length} subcategories indexed via FlexSearch Worker`}
+              className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300 tabular-nums"
+              title={`Parts in the library, in ${ALL_SUBCATEGORIES.length} groups`}
             >
-              {searchResult.totalCatalogCount.toLocaleString()} parts · {ALL_SUBCATEGORIES.length} cat
+              {searchResult.totalCatalogCount.toLocaleString()} parts
             </span>
           </div>
           {tool === 'place' && placingType ? (
             <button
               type="button"
               onClick={() => setTool('select')}
-              className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300 hover:bg-cyan-500/30"
+              className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[11px] font-medium text-cyan-300 hover:bg-cyan-500/30"
             >
               Cancel (Esc)
             </button>
@@ -287,7 +297,8 @@ export function ComponentPalette() {
             <button
               type="button"
               onClick={() => setShowCustomIcStudio(true)}
-              className="flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+              title="Design your own chip"
+              className="flex shrink-0 items-center gap-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 px-1 py-0.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
             >
               <Plus className="h-3 w-3" /> Custom IC
             </button>
@@ -310,7 +321,7 @@ export function ComponentPalette() {
         </div>
 
         {/* Navigation Tabs & Timing Telemetry */}
-        <div className="mt-2 flex items-center justify-between gap-1 text-[10px]">
+        <div className="mt-2 flex items-center justify-between gap-1 text-[11px]">
           <div className="flex flex-1 rounded-md border border-slate-800 bg-slate-950/60 p-0.5">
             <button
               type="button"
@@ -353,7 +364,7 @@ export function ComponentPalette() {
         </div>
 
         {selectedSubcat && (
-          <div className="mt-1.5 flex items-center justify-between rounded bg-cyan-500/10 px-2 py-1 text-[10px] text-cyan-200">
+          <div className="mt-1.5 flex items-center justify-between rounded bg-cyan-500/10 px-2 py-1 text-[11px] text-cyan-200">
             <span className="truncate">{SUBCATEGORY_BY_ID[selectedSubcat]?.label ?? selectedSubcat}</span>
             <button
               type="button"
@@ -366,7 +377,7 @@ export function ComponentPalette() {
         )}
 
         {extStatus && (
-          <div className="mt-1.5 truncate rounded bg-indigo-500/15 px-2 py-0.5 font-mono text-[9.5px] text-indigo-200">
+          <div className="mt-1.5 truncate rounded bg-indigo-500/15 px-2 py-0.5 font-mono text-[11px] text-indigo-200">
             {extStatus}
           </div>
         )}
@@ -375,7 +386,7 @@ export function ComponentPalette() {
       {/* One-click everyday parts, so a first-time user never has to know what to search for */}
       {viewTab === 'parts' && !query && !selectedSubcat && (
         <div className="border-b border-slate-800/80 px-2 py-2">
-          <div className="mb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+          <div className="mb-1 text-[11px] font-bold tracking-wider text-slate-400 uppercase">
             Basic building blocks
           </div>
           <div className="grid grid-cols-3 gap-1">
@@ -386,7 +397,7 @@ export function ComponentPalette() {
                 data-testid={`basic-${type}`}
                 title={`Place a ${name}: click here, then click the board`}
                 onClick={() => setTool('place', type)}
-                className="rounded-md border border-slate-700/80 bg-slate-900/70 px-1 py-1.5 text-[10.5px] font-medium text-slate-200 hover:border-cyan-400/70 hover:text-cyan-200"
+                className="rounded-md border border-slate-700/80 bg-slate-900/70 px-1 py-1.5 text-[11px] font-medium text-slate-200 hover:border-cyan-400/70 hover:text-cyan-200"
               >
                 {name}
               </button>
@@ -443,12 +454,12 @@ export function ComponentPalette() {
                     >
                       <div className="min-w-0 flex-1 pr-1.5">
                         <div className="truncate text-xs font-medium">{part.name}</div>
-                        <div className="truncate font-mono text-[9.5px] text-slate-400">
+                        <div className="truncate font-mono text-[11px] text-slate-400">
                           {part.mpn} · {part.packageName}
                           {part.source === 'synthetic' ? ' · AUTO-VAL' : part.source === 'external' ? ' · EXT-DB' : ''}
                         </div>
                       </div>
-                      <span className="shrink-0 rounded bg-slate-950/90 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-cyan-300">
+                      <span className="shrink-0 rounded bg-slate-950/90 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-cyan-300">
                         {def.shortName}
                       </span>
                     </button>
@@ -494,7 +505,7 @@ export function ComponentPalette() {
                       style={{ backgroundColor: dom.accentColor }}
                     />
                     <span className="truncate">{dom.label}</span>
-                    <span className="font-mono text-[9px] text-slate-500">({dom.subcategories.length})</span>
+                    <span className="font-mono text-[11px] text-slate-500">({dom.subcategories.length})</span>
                   </span>
                   {isOpen ? (
                     <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -514,10 +525,10 @@ export function ComponentPalette() {
                           setSelectedSubcat(sub.id);
                           setViewTab('parts');
                         }}
-                        className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[10.5px] text-slate-300 hover:bg-cyan-500/15 hover:text-cyan-200"
+                        className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] text-slate-300 hover:bg-cyan-500/15 hover:text-cyan-200"
                       >
                         <span className="truncate">{sub.label}</span>
-                        <span className="ml-1 shrink-0 font-mono text-[9px] text-slate-500">
+                        <span className="ml-1 shrink-0 font-mono text-[11px] text-slate-500">
                           {sub.archetypes.length}
                         </span>
                       </button>
@@ -541,7 +552,7 @@ export function ComponentPalette() {
               type="button"
               onClick={() => icUploadRef.current?.click()}
               title="Import .ic.json Custom IC"
-              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
             >
               <Upload className="h-3 w-3" /> .ic.json
             </button>
@@ -561,7 +572,7 @@ export function ComponentPalette() {
           </div>
 
           {filteredCustomIcs.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-700/80 bg-slate-900/40 px-2.5 py-3 text-center text-[10.5px] text-slate-400">
+            <div className="rounded-lg border border-dashed border-slate-700/80 bg-slate-900/40 px-2.5 py-3 text-center text-[11px] text-slate-400">
               Drop a <span className="font-mono text-cyan-300">.ic.json</span> here or click{' '}
               <button
                 type="button"
@@ -591,7 +602,7 @@ export function ComponentPalette() {
                       className="min-w-0 flex-1 text-left"
                     >
                       <div className="truncate text-xs font-medium">{ic.name}</div>
-                      <div className="truncate font-mono text-[10px] text-slate-500">
+                      <div className="truncate font-mono text-[11px] text-slate-500">
                         {ic.packageType.toUpperCase()}-{ic.pins.length} · {ic.brainMode}
                       </div>
                     </button>
@@ -628,14 +639,14 @@ export function ComponentPalette() {
           )}
 
           {icStatus && (
-            <div role="status" aria-live="polite" className="mt-1.5 rounded bg-slate-900 px-2 py-1 font-mono text-[10px] text-cyan-300">
+            <div role="status" aria-live="polite" className="mt-1.5 rounded bg-slate-900 px-2 py-1 font-mono text-[11px] text-cyan-300">
               {icStatus}
             </div>
           )}
         </div>
       )}
 
-      <div className="flex items-center justify-between border-t border-slate-800/80 px-3 py-1.5 text-[9.5px] text-slate-400">
+      <div className="flex items-center justify-between border-t border-slate-800/80 px-3 py-1.5 text-[11px] text-slate-400">
         <span>Click part → canvas · <kbd className="rounded bg-slate-800 px-1">R</kbd> rotate</span>
         <span className="font-mono text-emerald-400">{searchResult.elapsedMs.toFixed(1)}ms</span>
       </div>

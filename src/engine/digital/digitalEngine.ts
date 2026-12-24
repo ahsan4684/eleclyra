@@ -18,7 +18,9 @@ import {
   evaluateProtocolDevice,
   isProtocolDevice,
   supplyPinOf,
+  collectDisplays,
 } from '../protocol/registry.ts';
+import type { DeviceDisplay } from '../protocol/display.ts';
 import type { ProtocolDevice } from '../protocol/types.ts';
 import type { CompiledNetlist, FpgaTelemetry, LogicValue, PlacedComponent } from '../types.ts';
 import {
@@ -32,6 +34,53 @@ import {
 const GATE_DELAY_PS = 10_000; // 10 ns CMOS propagation delay
 const DFF_DELAY_PS = 15_000; // 15 ns clock-to-Q delay
 const FPGA_DELAY_PS = 5_000; // 5 ns LUT/FF fabric delay
+/** Events one feedback loop may run per step without a change on an outside input (odd, so ring outputs keep moving) */
+const LOOP_EVENT_BUDGET = 65;
+
+interface FeedbackLoops {
+  /** Net -> loop it belongs to */
+  loopOf: Map<number, number>;
+  /** Net outside a loop -> loops it is an input of */
+  feeds: Map<number, number[]>;
+}
+
+/** Strongly connected components (Tarjan) of the net graph "gate input -> gate output" */
+function findFeedbackLoops(edges: Map<number, Set<number>>): FeedbackLoops {
+  const loopOf = new Map<number, number>();
+  const index = new Map<number, number>();
+  const low = new Map<number, number>();
+  const stack: number[] = [];
+  const onStack = new Set<number>();
+  let loops = 0;
+  const visit = (v: number) => {
+    index.set(v, index.size);
+    low.set(v, index.get(v)!);
+    stack.push(v);
+    onStack.add(v);
+    for (const w of edges.get(v) ?? []) {
+      if (!index.has(w)) {
+        visit(w);
+        low.set(v, Math.min(low.get(v)!, low.get(w)!));
+      } else if (onStack.has(w)) low.set(v, Math.min(low.get(v)!, index.get(w)!));
+    }
+    if (low.get(v) !== index.get(v)) return;
+    const members = stack.splice(stack.lastIndexOf(v));
+    for (const m of members) onStack.delete(m);
+    if (members.length > 1 || edges.get(v)?.has(v)) {
+      for (const m of members) loopOf.set(m, loops);
+      loops++;
+    }
+  };
+  for (const v of edges.keys()) if (!index.has(v)) visit(v);
+  const feeds = new Map<number, number[]>();
+  for (const [from, tos] of edges) {
+    for (const to of tos) {
+      const loop = loopOf.get(to);
+      if (loop !== undefined && loopOf.get(from) !== loop) feeds.set(from, [...(feeds.get(from) ?? []), loop]);
+    }
+  }
+  return { loopOf, feeds };
+}
 
 interface GateRuntime {
   prevClk?: LogicValue;
@@ -82,6 +131,21 @@ export class DigitalEngine {
   private clockNextTogglePs = new Map<string, number>();
   private clockLevel = new Map<string, boolean>();
   private lastTopologySig = '';
+  private loops: FeedbackLoops = { loopOf: new Map(), feeds: new Map() };
+  /** Component -> pin -> node and `comp:pin` key, so the hot loop never rebuilds that string. Valid for one netlist. */
+  private pinCache = new Map<string, Map<string, { key: string; node: number }>>();
+  private pinCacheSource: CompiledNetlist['pinToNode'] | null = null;
+
+  private pinRef(compId: string, pinId: string): { key: string; node: number } {
+    let pins = this.pinCache.get(compId);
+    if (!pins) this.pinCache.set(compId, (pins = new Map()));
+    let ref = pins.get(pinId);
+    if (!ref) {
+      const key = `${compId}:${pinId}`;
+      pins.set(pinId, (ref = { key, node: this.pinCacheSource![key] ?? 0 }));
+    }
+    return ref;
+  }
 
   private getProtocolDevice(comp: PlacedComponent, deviceId: string): ProtocolDevice | null {
     const key = `${comp.id}|${deviceId}`;
@@ -115,7 +179,11 @@ export class DigitalEngine {
 
   /** Ensure FPGA Verilog sources & board/port bindings are compiled even when simulation is paused */
   syncFpgaCode(components: PlacedComponent[]): Record<string, FpgaTelemetry> {
-    const telemetry: Record<string, FpgaTelemetry> = {};
+    this.syncFpgaDevices(components);
+    return this.fpgaSnapshot(components);
+  }
+
+  private syncFpgaDevices(components: PlacedComponent[]): void {
     const activeIds = new Set<string>();
 
     for (const comp of components) {
@@ -128,14 +196,6 @@ export class DigitalEngine {
       } else {
         dev.sync(comp);
       }
-
-      const pinStates: Record<string, LogicValue> = {};
-      for (const b of dev.bindings) {
-        pinStates[b.pinId] =
-          this.pinOutState.get(`${comp.id}:${b.pinId}`) ?? (b.direction === 'unused' ? 'Z' : '0');
-      }
-
-      telemetry[comp.id] = dev.buildTelemetry(comp, pinStates);
     }
 
     for (const id of this.fpgaDevices.keys()) {
@@ -143,7 +203,20 @@ export class DigitalEngine {
         this.fpgaDevices.delete(id);
       }
     }
+  }
 
+  private fpgaSnapshot(components: PlacedComponent[]): Record<string, FpgaTelemetry> {
+    const telemetry: Record<string, FpgaTelemetry> = {};
+    for (const comp of components) {
+      const dev = comp.type === 'fpga' ? this.fpgaDevices.get(comp.id) : undefined;
+      if (!dev) continue;
+      const pinStates: Record<string, LogicValue> = {};
+      for (const b of dev.bindings) {
+        pinStates[b.pinId] =
+          this.pinOutState.get(`${comp.id}:${b.pinId}`) ?? (b.direction === 'unused' ? 'Z' : '0');
+      }
+      telemetry[comp.id] = dev.buildTelemetry(comp, pinStates);
+    }
     return telemetry;
   }
 
@@ -171,8 +244,13 @@ export class DigitalEngine {
     logicByComp: Record<string, Record<string, LogicValue>>;
     fpgaTelemetry: Record<string, FpgaTelemetry>;
     lcdLinesByComp: Record<string, [string, string]>;
+    displays: Record<string, DeviceDisplay>;
   } {
-    const fpgaTelemetry = this.syncFpgaCode(components);
+    this.syncFpgaDevices(components);
+    if (this.pinCacheSource !== netlist.pinToNode) {
+      this.pinCacheSource = netlist.pinToNode;
+      this.pinCache.clear();
+    }
     const tStartPs = Math.round(tStartSec * 1e12);
     const tEndPs = Math.max(tStartPs, Math.round(tEndSec * 1e12));
 
@@ -234,6 +312,25 @@ export class DigitalEngine {
       this.queue.clear();
     }
 
+    if (topoChanged) {
+      const edges = new Map<number, Set<number>>();
+      for (const comp of components) {
+        const pins = getComponentDef(comp, customIcs).pins;
+        const nodesOf = (direction: 'in' | 'out') =>
+          pins
+            .filter((p) => p.direction === direction && p.domain !== 'power' && p.domain !== 'analog')
+            .map((p) => netlist.pinToNode[`${comp.id}:${p.id}`] ?? 0)
+            .filter((node) => node > 0);
+        const outs = nodesOf('out');
+        for (const from of nodesOf('in')) {
+          let tos = edges.get(from);
+          if (!tos) edges.set(from, (tos = new Set()));
+          for (const to of outs) tos.add(to);
+        }
+      }
+      this.loops = findFeedbackLoops(edges);
+    }
+
     // Identify which nodes are driven by digital/FPGA outputs vs analog/MCU nets
     const digitalDrivenNodes = new Set<number>();
     const nodeToConsumers = new Map<number, PlacedComponent[]>();
@@ -250,11 +347,11 @@ export class DigitalEngine {
         list = [];
         nodeToConsumers.set(node, list);
       }
-      if (!list.includes(comp)) list.push(comp);
+      // All of one component's pins are added together, so a repeat can only be the last entry
+      if (list[list.length - 1] !== comp) list.push(comp);
     };
 
-    const getPinNode = (compId: string, pinId: string): number =>
-      netlist.pinToNode[`${compId}:${pinId}`] ?? 0;
+    const getPinNode = (compId: string, pinId: string): number => this.pinRef(compId, pinId).node;
 
     for (const comp of components) {
       const def = getComponentDef(comp, customIcs);
@@ -308,7 +405,7 @@ export class DigitalEngine {
           } else if (pin.direction === 'in') {
             addConsumer(node, comp, protoVccio);
           } else if (pin.direction === 'bidir') {
-            const cur = this.pinOutState.get(`${comp.id}:${pin.id}`) ?? 'Z';
+            const cur = this.pinOutState.get(this.pinRef(comp.id, pin.id).key) ?? 'Z';
             if (cur !== 'Z') digitalDrivenNodes.add(node);
             else addConsumer(node, comp, protoVccio);
           }
@@ -413,6 +510,15 @@ export class DigitalEngine {
       }
     }
 
+    // Output keys per node, in pinOutState order. Built only when a released (high-Z) edge needs it.
+    let outputsByNode: Map<number, string[]> | null = null;
+    const addOutput = (key: string) => {
+      const node = netlist.pinToNode[key] ?? 0;
+      const list = outputsByNode!.get(node);
+      if (list) list.push(key);
+      else outputsByNode!.set(node, [key]);
+    };
+
     // Helper to evaluate a digital/FPGA component at eventTimePs
     const evaluateComponent = (comp: PlacedComponent, evalTimePs: number) => {
       const readPin = (pinId: string): LogicValue => {
@@ -421,11 +527,11 @@ export class DigitalEngine {
       };
 
       const scheduleOutput = (pinId: string, val: LogicValue, delayPs: number) => {
-        const key = `${comp.id}:${pinId}`;
+        const { key, node } = this.pinRef(comp.id, pinId);
         const prev = this.pinOutState.get(key);
         if (prev !== val || topoChanged) {
           this.pinOutState.set(key, val);
-          const node = getPinNode(comp.id, pinId);
+          if (prev === undefined && outputsByNode) addOutput(key);
           if (node > 0) {
             this.queue.push(evalTimePs + delayPs, `net:${node}`, val);
           }
@@ -728,15 +834,51 @@ export class DigitalEngine {
     // Drain event queue up to tEndPs with safety cycle limit to prevent infinite zero-delay oscillation hangs
     let processedEvents = 0;
     const maxEvents = 4096;
+    // Gate output pin per node, for inertial delay
+    const gateOutByNode = new Map<number, string>();
+    for (const comp of components) {
+      if (comp.type.startsWith('gate_')) gateOutByNode.set(getPinNode(comp.id, 'y'), `${comp.id}:y`);
+    }
+    // A free-running loop (ring oscillator) gets a budget per step so the rest of the logic still runs
+    const loopEvents = new Map<number, number>();
+    const deferred: Array<{ netId: string; value: LogicValue }> = [];
     while (this.queue.size > 0 && this.queue.peekTime() <= tEndPs && processedEvents < maxEvents) {
       const evt = this.queue.pop()!;
-      processedEvents++;
       if (!evt.netId.startsWith('net:')) continue;
       const node = Number.parseInt(evt.netId.slice(4), 10);
+      // A gate that changed its mind before this edge arrived swallows the pulse (lets cross-coupled latches settle)
+      const gateKey = gateOutByNode.get(node);
+      if (gateKey !== undefined && evt.value !== 'Z' && this.pinOutState.get(gateKey) !== evt.value) continue;
+      // A released (high-Z) output must not override another driver still on the same net
+      let value = evt.value;
+      if (value === 'Z') {
+        if (!outputsByNode) {
+          outputsByNode = new Map();
+          for (const key of this.pinOutState.keys()) addOutput(key);
+        }
+        for (const key of outputsByNode.get(node) ?? []) {
+          const state = this.pinOutState.get(key)!;
+          if (state !== 'Z') {
+            value = state;
+            break;
+          }
+        }
+      }
       const prev = this.netLogic.get(node);
       const isAnalogEdge = analogUpdatedNodes.delete(node);
-      if (prev === evt.value && !topoChanged && !isAnalogEdge) continue;
-      this.netLogic.set(node, evt.value);
+      if (prev === value && !topoChanged && !isAnalogEdge) continue;
+      const loop = this.loops.loopOf.get(node);
+      if (loop !== undefined) {
+        const used = (loopEvents.get(loop) ?? 0) + 1;
+        loopEvents.set(loop, used);
+        if (used > LOOP_EVENT_BUDGET) {
+          deferred.push({ netId: evt.netId, value: evt.value });
+          continue;
+        }
+      }
+      processedEvents++;
+      for (const fed of this.loops.feeds.get(node) ?? []) loopEvents.set(fed, 0);
+      this.netLogic.set(node, value);
 
       const consumers = nodeToConsumers.get(node);
       if (consumers) {
@@ -746,9 +888,10 @@ export class DigitalEngine {
       }
     }
 
+    deferred.forEach((e, i) => this.queue.push(tEndPs + GATE_DELAY_PS + i, e.netId, e.value));
+
     // Refresh FPGA telemetry snapshot after evaluations
-    const refreshedFpga = this.syncFpgaCode(components);
-    void fpgaTelemetry;
+    const refreshedFpga = this.fpgaSnapshot(components);
 
     // Build MNA CMOS mixed-signal drivers + component logic states
     const drivers: MixedSignalDriver[] = [];
@@ -883,7 +1026,7 @@ export class DigitalEngine {
             targetVdd = vc > 1.2 ? vc : 5.0;
           }
           if (pin.direction === 'out' || pin.direction === 'bidir') {
-            const state = this.pinOutState.get(`${comp.id}:${pin.id}`) ?? (pin.direction === 'bidir' ? 'Z' : '0');
+            const state = this.pinOutState.get(this.pinRef(comp.id, pin.id).key) ?? (pin.direction === 'bidir' ? 'Z' : '0');
             pinMap[pin.id] = state;
             let pullup: boolean | undefined;
             const protoDev = this.protocolDevices.get(comp.id)?.dev;
@@ -943,6 +1086,9 @@ export class DigitalEngine {
       }
     }
 
-    return { drivers, logicByComp, fpgaTelemetry: refreshedFpga, lcdLinesByComp };
+    const displays = collectDisplays(this.protocolDevices);
+    for (const [id, d] of Object.entries(displays)) if (d.kind === 'charlcd') lcdLinesByComp[id] = d.lines as [string, string];
+
+    return { drivers, logicByComp, fpgaTelemetry: refreshedFpga, lcdLinesByComp, displays };
   }
 }

@@ -12,10 +12,12 @@ const PX = 56; // texture pixels per scene unit (one unit = one header pitch)
  * The pin names printed on the board, one texture per board: left-header names read rightwards from their pin,
  * right-header names read leftwards, exactly like the silkscreen of a real development board.
  */
-export function BoardPinLabels({ def }: { def: ComponentDefinition }) {
+/** `y` lowers the print onto a module PCB, which has no header sockets. */
+export function BoardPinLabels({ def, y: height = BOARD_PIN_Y - 0.06 }: { def: ComponentDefinition; y?: number }) {
   const label = useMemo(() => {
     if (typeof document === 'undefined') return null;
-    const halfX = Math.max(...def.pins.map((p) => Math.abs(U(p.dx))));
+    const halfX = Math.max(...def.pins.map((p) => Math.abs(U(p.dx)))) + 0.6;
+    const edgeX = halfX - 0.6;
     const halfZ = Math.max(...def.pins.map((p) => Math.abs(U(p.dy)))) + 0.6;
     const canvas = document.createElement('canvas');
     canvas.width = Math.ceil(halfX * 2 * PX);
@@ -28,12 +30,20 @@ export function BoardPinLabels({ def }: { def: ComponentDefinition }) {
     ctx.strokeStyle = 'rgba(2,6,23,0.85)';
     ctx.fillStyle = '#f8fafc';
     for (const p of def.pins) {
-      const left = p.dx < 0;
-      ctx.textAlign = left ? 'left' : 'right';
-      const x = (U(p.dx) + halfX) * PX + (left ? PX * 0.45 : -PX * 0.45);
+      const x = (U(p.dx) + halfX) * PX;
       const y = (U(p.dy) + halfZ) * PX;
-      ctx.strokeText(p.label, x, y);
-      ctx.fillText(p.label, x, y);
+      // pins along the top or bottom edge are named upwards/downwards so neighbours do not collide
+      const endRow = Math.abs(U(p.dy)) / (halfZ - 0.6 || 1) > Math.abs(U(p.dx)) / (edgeX || 1);
+      // text runs from the pin towards the middle of the board
+      const start = endRow ? p.dy > 0 : p.dx < 0;
+      ctx.textAlign = start ? 'left' : 'right';
+      const off = start ? PX * 0.45 : -PX * 0.45;
+      ctx.save();
+      ctx.translate(x, y);
+      if (endRow) ctx.rotate(-Math.PI / 2);
+      ctx.strokeText(p.label, off, 0);
+      ctx.fillText(p.label, off, 0);
+      ctx.restore();
     }
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
@@ -44,7 +54,7 @@ export function BoardPinLabels({ def }: { def: ComponentDefinition }) {
   useEffect(() => () => label?.texture.dispose(), [label]);
   if (!label) return null;
   return (
-    <mesh position={[0, BOARD_PIN_Y - 0.06, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null} renderOrder={3}>
+    <mesh position={[0, height, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null} renderOrder={3}>
       <planeGeometry args={[label.width, label.depth]} />
       <meshBasicMaterial map={label.texture} transparent depthWrite={false} toneMapped={false} />
     </mesh>

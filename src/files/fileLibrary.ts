@@ -1,4 +1,5 @@
 import { LIMITS } from '../security/limits.ts';
+import { keepBackup } from '../store/storageStatus.ts';
 
 /**
  * Circuits saved inside the browser ("Files" panel). Each entry holds the complete `.circuit.json` text, so opening
@@ -43,12 +44,26 @@ export function listFiles(storage: StorageLike): SavedFile[] {
   }
 }
 
+function isReadable(raw: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.every(isSavedFile);
+  } catch {
+    return false;
+  }
+}
+
 function write(storage: StorageLike, files: SavedFile[]): string | null {
   const text = JSON.stringify(files);
   if (text.length > MAX_LIBRARY_CHARS) {
     return 'The browser storage for saved circuits is full. Delete some files or export them to disk first.';
   }
   try {
+    // never overwrite a library (or entries of it) that could not be read without keeping a copy
+    const old = storage.getItem(KEY);
+    if (old && !isReadable(old) && !keepBackup(storage, KEY, old)) {
+      return 'The saved circuits could not be read, and there is no room to back them up. Export this one to disk.';
+    }
     storage.setItem(KEY, text);
     return null;
   } catch {
@@ -59,6 +74,37 @@ function write(storage: StorageLike, files: SavedFile[]): string | null {
 export function cleanFileName(name: string): string {
   const n = name.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, LIMITS.maxLabelChars);
   return n.length > 0 ? n : 'Untitled circuit';
+}
+
+/** The circuit text carries its own name; keep it equal to the saved file's name so reopening does not change it */
+function withName(json: string, name: string): string {
+  try {
+    const doc: unknown = JSON.parse(json);
+    if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return json;
+    const old = (doc as { name?: unknown }).name;
+    if (typeof old !== 'string' || old === name) return json; // nothing to correct
+    return JSON.stringify({ ...doc, name }, null, 2);
+  } catch {
+    return json;
+  }
+}
+
+/** `name`, or `name (2)`, `name (3)`... whichever no saved file uses yet */
+export function freeFileName(storage: StorageLike, name: string): string {
+  const taken = new Set(listFiles(storage).map((f) => f.name.toLowerCase()));
+  const clean = cleanFileName(name);
+  let out = clean;
+  for (let i = 2; taken.has(out.toLowerCase()); i++) {
+    const suffix = ` (${i})`;
+    out = clean.slice(0, LIMITS.maxLabelChars - suffix.length) + suffix;
+  }
+  return out;
+}
+
+export function duplicateFile(storage: StorageLike, id: string): ReturnType<typeof saveFile> {
+  const f = listFiles(storage).find((x) => x.id === id);
+  if (!f) return { ok: false, error: 'That file no longer exists.' };
+  return saveFile(storage, freeFileName(storage, `${f.name} copy`), f.json);
 }
 
 /** Saves under `name`; an existing file with the same name is replaced */
@@ -78,7 +124,7 @@ export function saveFile(
     id: existing?.id ?? `f${now().getTime().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
     name: clean,
     savedAt: now().toISOString(),
-    json,
+    json: withName(json, clean),
   };
   const error = write(storage, [file, ...files.filter((f) => f.id !== file.id)]);
   return error ? { ok: false, error } : { ok: true, file };
@@ -95,6 +141,6 @@ export function renameFile(storage: StorageLike, id: string, name: string): bool
   const files = listFiles(storage);
   const clean = cleanFileName(name);
   if (files.some((f) => f.id !== id && f.name.toLowerCase() === clean.toLowerCase())) return false;
-  const next = files.map((f) => (f.id === id ? { ...f, name: clean } : f));
+  const next = files.map((f) => (f.id === id ? { ...f, name: clean, json: withName(f.json, clean) } : f));
   return write(storage, next) === null;
 }

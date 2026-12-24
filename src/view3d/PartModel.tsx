@@ -49,12 +49,17 @@ import {
   XtalPart,
 } from './partsChips.tsx';
 import { DmmPart } from './partsDmm.tsx';
+import { DetailModel } from './models/DetailModel.tsx';
+import { detailFor } from './models/detail.ts';
 import type { PartProps } from './primitives.tsx';
 
 /** Resolves the right 3D model for a placed component (named catalog parts resolve via `deviceId`). */
 function PartModelImpl({ comp, def }: PartProps) {
   const kind = resolveModelKind(comp, def);
   const p = { comp, def };
+  const detail = detailFor(comp.props.deviceId);
+  if (detail === 'fpga_board') return <BoardFpgaPart {...p} />;
+  if (detail) return <DetailModel id={detail} {...p} />;
   switch (kind) {
     case 'ground':
       return <GroundPart {...p} />;

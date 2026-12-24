@@ -1,10 +1,55 @@
+import { useState } from 'react';
 import { AlertTriangle, Code2, Cpu, Download, Info, RotateCw, Trash2, Zap } from 'lucide-react';
 import { formatEng } from '../canvas/symbols.ts';
 import { getComponentDef } from '../engine/catalog.ts';
 import { serializeCustomIcFile } from '../engine/customIc/packager.ts';
 import { isMcuComponentType } from '../engine/mcu/registry.ts';
 import { liveSimRef, useCircuitStore } from '../store/circuitStore.ts';
+import { DeviceDisplayPanel } from './DeviceDisplayPanel.tsx';
 import { DmmPanel } from './DmmPanel.tsx';
+
+/** Keeps what is typed as text until Enter or leaving the field, so "-5", "0.5" or "4e3" can be entered */
+function NumberField({
+  label,
+  value,
+  min,
+  max,
+  step,
+  onCommit,
+}: {
+  label?: string;
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  onCommit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    const num = Number(draft);
+    if (draft.trim() === '' || !Number.isFinite(num)) return;
+    onCommit(Math.min(max ?? Infinity, Math.max(min ?? -Infinity, num)));
+  };
+  return (
+    <input
+      type="number"
+      aria-label={label}
+      value={draft ?? value}
+      min={min}
+      max={max}
+      step={step ?? 'any'}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit();
+        else if (e.key === 'Escape') setDraft(null);
+      }}
+      className="w-full rounded border border-slate-700 bg-slate-950/80 px-2 py-1 font-mono text-xs text-cyan-200 tabular-nums outline-none focus:border-cyan-400"
+    />
+  );
+}
 
 export function PropertyInspector() {
   const document = useCircuitStore((s) => s.document);
@@ -87,6 +132,7 @@ export function PropertyInspector() {
                   id="comp-label-input"
                   type="text"
                   value={selectedComp.label}
+                  maxLength={32}
                   onChange={(e) => updateComponentLabel(selectedComp.id, e.target.value)}
                   className="w-full rounded border border-slate-700 bg-slate-950/80 px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-cyan-400"
                 />
@@ -111,19 +157,14 @@ export function PropertyInspector() {
                       </div>
 
                       {schema.kind === 'number' && (
-                        <input
-                          type="number"
+                        <NumberField
+                          key={`${selectedComp.id}:${schema.key}`}
+                          label={schema.label}
                           value={Number(val ?? 0)}
                           min={schema.min}
                           max={schema.max}
-                          step={schema.step ?? 'any'}
-                          onChange={(e) => {
-                            const num = Number(e.target.value);
-                            if (Number.isFinite(num)) {
-                              updateComponentProp(selectedComp.id, schema.key, num);
-                            }
-                          }}
-                          className="w-full rounded border border-slate-700 bg-slate-950/80 px-2 py-1 font-mono text-xs text-cyan-200 tabular-nums outline-none focus:border-cyan-400"
+                          step={schema.step}
+                          onCommit={(num) => updateComponentProp(selectedComp.id, schema.key, num)}
                         />
                       )}
 
@@ -131,6 +172,7 @@ export function PropertyInspector() {
                         <div className="flex items-center gap-2">
                           <input
                             type="range"
+                            aria-label={schema.label}
                             value={Number(val ?? 0.5)}
                             min={schema.min ?? 0}
                             max={schema.max ?? 1}
@@ -148,6 +190,7 @@ export function PropertyInspector() {
 
                       {schema.kind === 'select' && (
                         <select
+                          aria-label={schema.label}
                           value={String(val ?? schema.options?.[0]?.value ?? '')}
                           onChange={(e) =>
                             updateComponentProp(selectedComp.id, schema.key, e.target.value)
@@ -164,6 +207,7 @@ export function PropertyInspector() {
 
                       {schema.kind === 'code' && (
                         <textarea
+                          aria-label={schema.label}
                           value={String(val ?? '')}
                           rows={schema.key.toLowerCase().includes('text') ? 2 : 1}
                           spellCheck={false}
@@ -253,7 +297,9 @@ export function PropertyInspector() {
                   </div>
                 )}
 
-                {tel.lcdLines && (
+                {tel.display && <DeviceDisplayPanel display={tel.display} />}
+
+                {tel.lcdLines && !tel.display && (
                   <div className="rounded border border-cyan-500/30 bg-slate-950/85 px-2 py-1.5 font-mono text-[11px] leading-snug text-cyan-200">
                     <div className="mb-0.5 text-[9px] font-semibold tracking-wider text-slate-400 uppercase">
                       LCD DDRAM Screen
@@ -267,14 +313,16 @@ export function PropertyInspector() {
                   {def.pins.map((pin, idx) => {
                     const node = sim?.pinToNode[`${selectedComp.id}:${pin.id}`];
                     const v = node !== undefined ? (sim?.nodeVoltages[node] ?? 0) : 0;
-                    const cur = tel.pinCurrents[idx] ?? 0;
+                    const raw = tel.pinCurrents[idx] ?? 0;
+                    // Under 1 nA is solver leakage, not a current worth reading.
+                    const cur = Math.abs(raw) < 1e-9 ? 0 : raw;
                     return (
                       <div
                         key={pin.id}
                         className="flex items-center justify-between rounded bg-slate-950/60 px-2 py-0.5"
                       >
                         <span className="text-slate-400">{pin.label}</span>
-                        <span className="text-slate-200">{v.toFixed(2)} V</span>
+                        <span className="text-slate-200">{(Math.abs(v) < 0.005 ? 0 : v).toFixed(2)} V</span>
                         <span className="text-cyan-300">{formatEng(cur, 'A')}</span>
                       </div>
                     );

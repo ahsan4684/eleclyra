@@ -11,7 +11,7 @@ protected, and what is not. Report problems privately to the repository owner.
   `undefined`, and assigning to one throws.
 - `Function`, `eval`, string timers and `x.constructor('...')` are disabled in that worker.
 - Network, storage and worker-spawning APIs are deleted from the worker global and its prototypes.
-- `import()`, `eval` and `async` are rejected at compile time.
+- `import()`, `eval` and `async` are rejected at compile time. The `import()` rejection is a check of the source text, not a browser guarantee; on a host without the worker header below it is the only thing stopping `import()`.
 - Runaway `for` / `while` loops are stopped and the script is disabled.
 
 **Imported files** (`.circuit.json`, `.ic.json`, drag and drop, stored custom ICs) are size, depth and
@@ -45,7 +45,7 @@ The dev server uses a deliberately relaxed policy; do not expose it.
 ## NOT protected
 
 - **The script sandbox is not a hard isolation boundary.** Scripts share one JavaScript realm with
-  the simulator. A malicious script can modify builtins (for example `Array.prototype`), falsify
+  the simulator. A malicious script can modify builtins (for example `Array.prototype`; this is undone before the next script is compiled, but lasts until then), falsify
   results, interfere with other chips and microcontrollers in the circuit, and might send forged
   simulation messages to the page. Treat results of a circuit with untrusted scripts as untrusted.
 - **A script can freeze the simulation.** Recursion, regular expressions, huge allocations or custom

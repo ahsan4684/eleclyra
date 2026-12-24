@@ -44,12 +44,12 @@ describe('physical board pinouts', () => {
       const spots = def.pins.map((p) => `${p.dx},${p.dy}`);
       expect(new Set(spots).size, `${id} pin positions`).toBe(spots.length);
       const arch = String(def.defaultProps.mcuArch);
-      // the ESP-01 is the same chip as the NodeMCU with only a few pins brought out
-      if (def.type === 'mcu_rv32' && id !== 'esp01') {
+      // the ESP-01 and D1 mini are the same chip as the NodeMCU with only a few pins brought out
+      if (def.type === 'mcu_rv32' && id !== 'esp01' && id !== 'wemos_d1_mini') {
         const gpio = boardGpio(arch);
         const bits = gpio.map((g) => g.bit);
         expect(new Set(bits).size, `${id} bits`).toBe(bits.length);
-        expect(Math.max(...bits), id).toBeLessThan(32);
+        expect(Math.max(...bits), id).toBeLessThan(96); // bits above 31 live in the second GPIO bank
         for (const g of gpio) expect(ids, `${id} ${g.pinId}`).toContain(g.pinId);
         expect(createVirtualMcu('mcu_rv32', 1e6, { mcuArch: arch }).pinMappings.length).toBe(gpio.length);
       }
@@ -82,6 +82,8 @@ describe('physical board pinouts', () => {
     ['esp32_devkit', 'IO27', 'io27', 3.3],
     ['esp32_s3', '48', 'io48', 3.3],
     ['esp8266_nodemcu', 'D7', 'd7', 3.3],
+    ['arduino_pro_mini', 'LED_BUILTIN', 'd13', 5],
+    ['wemos_d1_mini', 'LED_BUILTIN', 'd4', 3.3],
     ['pic16f877a', 'RD7', 'rd7', 5],
     ['at89c51', 'P0_7', 'p0_7', 5],
     ['teensy40', '23', 'd23', 3.3],

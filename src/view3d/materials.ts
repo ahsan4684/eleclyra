@@ -129,7 +129,7 @@ export function pcbTexture(): THREE.CanvasTexture {
   return cached('tex:pcb', () => {
     const S = 128;
     const [c, g] = canvasOf(S, S);
-    g.fillStyle = '#0d5a38';
+    g.fillStyle = '#0b4634';
     g.fillRect(0, 0, S, S);
     // mottled solder mask
     const r = rng(1234);
@@ -142,7 +142,7 @@ export function pcbTexture(): THREE.CanvasTexture {
     }
     g.putImageData(img, 0, 0);
     // faint trace network between the pads (suggests routed copper under the mask)
-    g.strokeStyle = 'rgba(30,150,92,0.22)';
+    g.strokeStyle = 'rgba(40,150,110,0.14)';
     g.lineWidth = 7;
     g.beginPath();
     g.moveTo(0, S / 2);
@@ -150,7 +150,7 @@ export function pcbTexture(): THREE.CanvasTexture {
     g.moveTo(S / 2, 0);
     g.lineTo(S / 2, S);
     g.stroke();
-    g.strokeStyle = 'rgba(8,60,36,0.35)';
+    g.strokeStyle = 'rgba(4,36,26,0.3)';
     g.lineWidth = 1;
     g.strokeRect(0.5, 0.5, S - 1, S - 1);
     // pads (drawn at all four corners so they wrap seamlessly)
@@ -161,15 +161,15 @@ export function pcbTexture(): THREE.CanvasTexture {
       [S, S],
     ] as const) {
       const grad = g.createRadialGradient(px - 3, py - 3, 1, px, py, 15);
-      grad.addColorStop(0, '#f1d98a');
-      grad.addColorStop(1, '#b8902f');
+      grad.addColorStop(0, '#b9a768');
+      grad.addColorStop(1, '#7d6a30');
       g.fillStyle = grad;
       g.beginPath();
-      g.arc(px, py, 14, 0, Math.PI * 2);
+      g.arc(px, py, 10, 0, Math.PI * 2);
       g.fill();
       g.fillStyle = '#06100b';
       g.beginPath();
-      g.arc(px, py, 5.5, 0, Math.PI * 2);
+      g.arc(px, py, 4.5, 0, Math.PI * 2);
       g.fill();
     }
     return finishTexture(c, true, true, 8);
@@ -195,7 +195,7 @@ export function benchTexture(): THREE.CanvasTexture {
   return cached('tex:bench', () => {
     const S = 256;
     const [c, g] = canvasOf(S, S);
-    g.fillStyle = '#1c232c';
+    g.fillStyle = '#1a2029';
     g.fillRect(0, 0, S, S);
     const r = rng(99);
     const img = g.getImageData(0, 0, S, S);
@@ -244,9 +244,15 @@ export interface StdOpts {
   side?: THREE.Side;
 }
 
+let lowDetail = false;
+/** CPU-rendered WebGL: skip the clear-coat and bump layers, which cost a lot per pixel. */
+export function setLowDetail(on: boolean): void {
+  lowDetail = on;
+}
+
 /** Cached PBR material by colour + options (shared; never mutate). */
 export function stdMat(color: string, o: StdOpts = {}): THREE.MeshStandardMaterial {
-  const key = `std:${color}:${o.rough ?? 0.6}:${o.metal ?? 0.05}:${o.emissive ?? ''}:${o.emissiveIntensity ?? 1}:${o.opacity ?? 1}:${o.clearcoat ?? 0}:${o.bump ? 1 : 0}:${o.side ?? 0}`;
+  const key = `std:${color}:${o.rough ?? 0.6}:${o.metal ?? 0.05}:${o.emissive ?? ''}:${o.emissiveIntensity ?? 1}:${o.opacity ?? 1}:${o.clearcoat ?? 0}:${o.bump ? 1 : 0}:${o.side ?? 0}:${lowDetail ? 1 : 0}`;
   return cached(key, () => {
     const common = {
       color,
@@ -258,7 +264,7 @@ export function stdMat(color: string, o: StdOpts = {}): THREE.MeshStandardMateri
       opacity: o.opacity ?? 1,
       side: o.side ?? THREE.FrontSide,
     };
-    if (o.clearcoat || o.bump) {
+    if ((o.clearcoat || o.bump) && !lowDetail) {
       const m = new THREE.MeshPhysicalMaterial({
         ...common,
         clearcoat: o.clearcoat ?? 0,
@@ -361,6 +367,31 @@ export function solderGeo(): THREE.LatheGeometry {
       14,
     ),
   );
+}
+
+/** Flat plated ring lying on the board around a soldered pin. */
+export function padRingGeo(): THREE.BufferGeometry {
+  return cached('geo:padring', () => {
+    const g = new THREE.RingGeometry(0.12, 0.34, 18);
+    g.rotateX(-Math.PI / 2);
+    g.translate(0, 0.004, 0);
+    return g;
+  });
+}
+
+/** Blurred dark rounded rectangle: the board's soft shadow on the bench (drawn once, never re-rendered). */
+export function dropShadowTexture(): THREE.CanvasTexture {
+  return cached('tex:dropshadow', () => {
+    const [c, g] = canvasOf(256, 256);
+    g.shadowColor = 'rgba(0,0,0,0.85)';
+    g.shadowBlur = 26;
+    g.shadowOffsetX = 512; // draw the shape off-canvas, keep only its blurred shadow
+    g.fillStyle = '#000';
+    g.beginPath();
+    g.roundRect(30 - 512, 30, 196, 196, 14);
+    g.fill();
+    return finishTexture(c, true, false, 1);
+  });
 }
 
 /**

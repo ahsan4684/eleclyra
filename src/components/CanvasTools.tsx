@@ -31,12 +31,12 @@ export function CanvasTools({ onRotatePlacement, onFitView }: CanvasToolsProps) 
       title={title}
       aria-label={options.ariaLabel}
       disabled={options.disabled}
-      className={`flex min-w-12 flex-col items-center gap-0.5 rounded-md px-1.5 py-1 text-[10px] font-medium transition disabled:opacity-35 ${
+      className={`flex shrink-0 flex-col items-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition disabled:opacity-35 @min-[35rem]:min-w-12 @min-[35rem]:py-1 ${
         options.active ? 'bg-cyan-500/25 text-cyan-200' : 'text-slate-300 hover:bg-slate-800 hover:text-cyan-200'
       }`}
     >
       <Icon className="h-4 w-4" />
-      <span>{label}</span>
+      <span className="sr-only @min-[35rem]:not-sr-only">{label}</span>
     </button>
   );
 
@@ -44,7 +44,7 @@ export function CanvasTools({ onRotatePlacement, onFitView }: CanvasToolsProps) 
     <div
       role="toolbar"
       aria-label="Drawing tools"
-      className="glass-panel pointer-events-auto flex flex-wrap justify-center gap-0.5 self-center rounded-xl border border-cyan-500/20 p-1 shadow-lg"
+      className="glass-panel pointer-events-auto flex max-w-full shrink-0 gap-0.5 self-center overflow-x-auto rounded-xl border border-cyan-500/20 p-1 shadow-lg [scrollbar-width:none]"
     >
       {item('Select', 'Select / Drag / Box-Select (V)', MousePointer2, () => setTool('select'), { active: tool === 'select' })}
       {item('Move view', 'Pan Viewport (H or Space+Drag)', Hand, () => setTool('pan'), { active: tool === 'pan' })}

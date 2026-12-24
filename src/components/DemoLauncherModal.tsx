@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useReturnFocus } from './useReturnFocus';
 import { Activity, Binary, Cpu, Microchip, Play, Sparkles, Waves, X } from 'lucide-react';
 import { FEATURED_DEMOS } from '../engine/presets.ts';
 import { useCircuitStore } from '../store/circuitStore.ts';
@@ -23,6 +24,8 @@ export function DemoLauncherModal({ onLoadedPreset }: DemoLauncherModalProps) {
       return false;
     }
   });
+
+  useReturnFocus(showDemoLauncher);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -87,7 +90,7 @@ export function DemoLauncherModal({ onLoadedPreset }: DemoLauncherModalProps) {
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby="demo-launcher-title"
+      aria-labelledby="demo-launcher-title" aria-modal="true"
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={() => {
         if (dialogRef.current) dialogRef.current.returnValue = '';
@@ -96,9 +99,9 @@ export function DemoLauncherModal({ onLoadedPreset }: DemoLauncherModalProps) {
         // It stays one click away behind the "Demos" button, and the checkbox below can re-enable it.
         persistPreference(true);
       }}
-      className="m-auto w-full max-w-3xl rounded-2xl border border-cyan-500/35 bg-slate-950/95 p-0 text-slate-100 shadow-[0_0_60px_rgba(0,240,255,0.2)]"
+      className="m-auto max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] max-w-3xl flex-col overflow-hidden rounded-2xl border open:flex border-cyan-500/35 bg-slate-950/95 p-0 text-slate-100 shadow-[0_0_60px_rgba(0,240,255,0.2)]"
     >
-      <div className="flex items-start justify-between gap-4 border-b border-slate-800/90 px-6 py-4">
+      <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-800/90 px-6 py-4">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/10 text-cyan-300 shadow-[0_0_18px_rgba(0,240,255,0.2)]">
             <Sparkles className="h-5 w-5" />
@@ -126,7 +129,7 @@ export function DemoLauncherModal({ onLoadedPreset }: DemoLauncherModalProps) {
         </form>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 p-6 sm:grid-cols-2">
+      <div className="scroller grid min-h-0 grid-cols-1 gap-3 overflow-y-auto p-4 sm:grid-cols-2 sm:p-6">
         {FEATURED_DEMOS.map((demo) => {
           const isCurrent = activePresetId === demo.id;
           return (
@@ -145,7 +148,7 @@ export function DemoLauncherModal({ onLoadedPreset }: DemoLauncherModalProps) {
                   <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-950/80">
                     {getDemoIcon(demo.id)}
                   </span>
-                  <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-cyan-200">
+                  <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-cyan-200">
                     {demo.badge}
                   </span>
                 </div>
@@ -175,7 +178,7 @@ export function DemoLauncherModal({ onLoadedPreset }: DemoLauncherModalProps) {
         })}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/90 bg-slate-900/40 px-6 py-3.5 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-800/90 bg-slate-900/40 px-6 py-3.5 text-xs">
         <label className="flex cursor-pointer items-center gap-2 text-slate-400 hover:text-slate-200">
           <input
             type="checkbox"

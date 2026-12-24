@@ -222,6 +222,10 @@ function registerArchetypeParts(add: Add): void {
   }
   // bare MCU chips whose device definitions run on the avr8js cores
   add('ATMEGA328P-PU', 'ATmega328P-PU bare DIP-28 MCU', 'mcu_avr', 'programmable', 'prog_avr', '16MHz AVR', 'DIP-28', 'Microchip', 'Bare ATmega328P on the avr8js core.', { deviceId: 'atmega328p_dip', mcuArch: 'avr_atmega328p' }, ['atmega328p chip', 'atmega168', 'atmega88']);
+  add('ATMEGA32A-PU', 'ATmega32A-PU 40-pin DIP MCU (ATmega32)', 'mcu_avr', 'programmable', 'prog_avr', '16MHz AVR', 'DIP-40', 'Microchip', 'ATmega32A with PORTA-PD, 8-channel ADC and USART on the avr8js CPU core.', { deviceId: 'atmega32a_dip', mcuArch: 'avr_atmega32' }, ['atmega32', 'atmega32a', 'mega32', 'mega 32', 'avr 32']);
+  add('ATMEGA16A-PU', 'ATmega16A-PU 40-pin DIP MCU (ATmega16)', 'mcu_avr', 'programmable', 'prog_avr', '16MHz AVR', 'DIP-40', 'Microchip', 'ATmega16A, pin compatible with the ATmega32A.', { deviceId: 'atmega16a_dip', mcuArch: 'avr_atmega16' }, ['atmega16', 'atmega16a', 'mega16']);
+  add('ATMEGA8A-PU', 'ATmega8A-PU 28-pin DIP MCU (ATmega8)', 'mcu_avr', 'programmable', 'prog_avr', '8MHz AVR', 'DIP-28', 'Microchip', 'ATmega8A on the avr8js CPU core with its own register map.', { deviceId: 'atmega8a_dip', mcuArch: 'avr_atmega8' }, ['atmega8', 'atmega8a', 'mega8']);
+  add('ATMEGA2560-16AU', 'ATmega2560 bare TQFP-100 MCU', 'mcu_avr', 'programmable', 'prog_avr', '16MHz AVR', 'TQFP-100', 'Microchip', 'Bare ATmega2560 with all 100 datasheet pins.', { deviceId: 'atmega2560_tqfp', mcuArch: 'avr_atmega2560' }, ['atmega2560 chip', 'atmega2560', 'mega2560 chip']);
   add('ATTINY13A-PU', 'ATtiny13A 8-pin MCU', 'mcu_avr', 'programmable', 'prog_avr', '9.6MHz AVR', 'DIP-8', 'Microchip', 'Pin-compatible small tinyAVR run on the ATtiny85 profile; flash size and peripheral differences are not modelled.', { deviceId: 'attiny13a', mcuArch: 'avr_attiny85' }, ['attiny13', 'attiny25', 'attiny45']);
 
 // ===================================================================================================

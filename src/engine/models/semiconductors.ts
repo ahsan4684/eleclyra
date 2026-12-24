@@ -49,6 +49,19 @@ export function evaluateVaractorCapacitance(comp: PlacedComponent, vdPrev: numbe
 }
 
 /**
+ * Varactor DC conduction: the junction conducts forward like a silicon diode
+ * (about 20 mA at 0.7 V). Reverse behaviour is the capacitance model above.
+ */
+export function evaluateVaractorConduction(
+  comp: PlacedComponent,
+  vd: number,
+): { id: number; gd: number } {
+  void comp;
+  const ev = evaluateDiode(vd, { vf: 0.7, rs: 1.0, n: 1.0, isZener: false, vz: 0 });
+  return { id: ev.id, gd: ev.gd };
+}
+
+/**
  * Evaluates Photodiode (Shockley junction - illuminance photocurrent).
  */
 export function evaluatePhotodiode(comp: PlacedComponent, vd: number): { id: number; gd: number } {
@@ -186,15 +199,16 @@ export function nextThyristorLatchState(
   if (type === 'scr') {
     const triggered = (vMain > 0.7 && (iGate >= iGt || vGate > 0.72)) || vMain >= vBo;
     if (prevDir === 1) {
-      return iMain >= iHold ? 1 : 0;
+      // Below holding current the SCR still conducts for as long as the gate is driven
+      return iMain >= iHold || (iGate >= iGt && iMain > 0) ? 1 : 0;
     }
     return triggered ? 1 : 0;
   }
 
   if (type === 'triac') {
     const gateActive = Math.abs(iGate) >= iGt || Math.abs(vGate) > 0.75;
-    if (prevDir === 1) return iMain >= iHold ? 1 : 0;
-    if (prevDir === -1) return -iMain >= iHold ? -1 : 0;
+    if (prevDir === 1) return iMain >= iHold || (gateActive && iMain > 0) ? 1 : 0;
+    if (prevDir === -1) return -iMain >= iHold || (gateActive && iMain < 0) ? -1 : 0;
     if ((vMain > 0.7 && gateActive) || vMain >= vBo) return 1;
     if ((vMain < -0.7 && gateActive) || vMain <= -vBo) return -1;
     return 0;

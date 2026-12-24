@@ -40,7 +40,8 @@ export const REPLY_FORMAT = `Answer with ONE JSON object and nothing else (a \`\
   "code": [                          // only when a microcontroller or FPGA needs a program
     {"target":"u1","language":"c","source":"void setup(){...}\\nvoid loop(){...}"}
   ]
-}`;
+}
+"language" is "c", "asm", "python" (MicroPython, for microcontroller boards) or "verilog" (FPGA only).`;
 
 export const RULES = `Rules for the circuit:
 - Describe parts and nets only. Never give coordinates or wires: the app places the parts and draws the wires.
@@ -52,11 +53,17 @@ export const RULES = `Rules for the circuit:
 - Use parts that exist; if something is missing, use the nearest basic part and say so in "explanation".
 
 Rules for microcontroller code (language "c", Arduino style, runs on a small 32-bit integer compiler):
-- Integer maths only (no float/double, no structs, no classes, no libraries such as Wire or SPI: bit-bang buses with digitalWrite/digitalRead).
-- Available: pinMode, digitalWrite, digitalRead, analogRead, analogWrite, delay, delayMicroseconds, millis, micros, map, constrain, min, max, abs, Serial.begin/print/println, HIGH, LOW, INPUT, OUTPUT, INPUT_PULLUP, LED_BUILTIN.
+- int, float, char, bool, arrays (up to 2D), enum, struct (also typedef struct), switch, function macros and a basic String (literals, +, +=, ==, !=, length(), print, String(number)). Classes work, but without inheritance or virtual. No double, no typedef of plain types, no & references or address-of.
+- Libraries (#include them): Wire, Servo, LiquidCrystal_I2C, SPI, EEPROM, DHT, Stepper, OneWire, DallasTemperature, IRremote (IrReceiver). No others; bit-bang other buses with digitalWrite/digitalRead.
+- Interrupts: attachInterrupt(digitalPinToInterrupt(pin), handler, RISING/FALLING/CHANGE). They are polled between statements and during delay(), so very short pulses can be missed.
+- Available: pinMode, digitalWrite, digitalRead, analogRead, analogWrite, delay, delayMicroseconds, millis, micros, map, constrain, min, max, abs, Serial.begin/print/println/available/read/parseInt/readString/readStringUntil, sprintf, sqrt, pow, random, tone, noTone, pulseIn, shiftOut, HIGH, LOW, INPUT, OUTPUT, INPUT_PULLUP, LED_BUILTIN.
 - Pin names are the ones printed on the board's pin labels, for example D13, A0, PA8, IO23, P1_0 (or plain numbers on Arduino boards).
 - Write setup() and loop(). Print progress with Serial.println so the user can follow it in the Console tab.
-Rules for FPGA code (language "verilog"): one module; supports always blocks, assign, case, for loops, functions, memories, module instances, parameters and initial blocks; vectors up to 53 bits; top-level port names that match pin ids bind straight to those pins.`;
+Rules for MicroPython (language "python"), when the user asks for Python or the current code is Python; otherwise use C:
+- A subset that is translated for the board: machine (Pin, PWM, ADC) and time (sleep, sleep_ms, sleep_us, ticks_ms). Import what you use; do not use other modules or Arduino functions.
+- Write a top-level script with a "while True:" loop (no setup()/loop()). Print progress with print().
+- Pin(13, Pin.OUT) or Pin("D13", Pin.OUT), using the board's pin numbers or labels.
+Rules for FPGA code (language "verilog"): one module; supports always/always_ff/always_comb blocks, assign, casez, generate, tasks, logic, typedef enum, packed structs, case, for loops, functions, memories, module instances, parameters and initial blocks; vectors up to 53 bits; top-level port names that match pin ids bind straight to those pins.`;
 
 export function buildSystemPrompt(): string {
   return `You are the circuit and firmware assistant inside Eleclyra, a browser electronics simulator. The user describes what they want; you answer by building or changing a circuit and writing code for its microcontrollers or FPGAs.

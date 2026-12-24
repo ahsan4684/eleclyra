@@ -469,6 +469,7 @@ test.describe('Eleclyra Real Mouse Wiring & Exhaustive UI Suite', () => {
 
     // 3. MCU code compile & run (`mcu_rv32`) + Verilog FPGA RTL execution (`fpga`)
     await page.locator('select[aria-label="Load Preset Circuit"]').selectOption('mcu-pwm-blink');
+    await page.locator('header button:has-text("Code")').click();
     await page.locator('button:has-text("Compile & Run")').click();
     await expect
       .poll(async () =>
@@ -556,6 +557,7 @@ test.describe('Eleclyra Real Mouse Wiring & Exhaustive UI Suite', () => {
 
     // 5. Save & Reload `.circuit.json` file
     const circuitDownloadPromise = page.waitForEvent('download');
+    await page.getByTestId('more-menu').click();
     await page.locator('button[title="Save / Download .circuit.json"]').click();
     const circuitDownload = await circuitDownloadPromise;
     const circuitFilePath = path.join(tmpDir, circuitDownload.suggestedFilename());

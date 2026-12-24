@@ -90,7 +90,7 @@ function buildSafeTestHarness(def: ComponentDefinition): {
 
     worldPins.forEach((wp, idx) => {
       const pid = wp.pinId.toLowerCase();
-      const isGroundPin = pid === 'gnd' || pid === 'vss' || pid === 'com';
+      const isGroundPin = /^gnd\d*$/.test(pid) || pid === 'vss' || pid === 'com';
       const driveFrom5V = !isGroundPin && (idx % 2 === 0 || pid === 'inp' || pid === 'a' || pid === 'b' || pid === 'c' || pid === 'd' || pid === 'coil_a' || pid === 'vdd');
 
       // Escape perpendicular to the component boundary edge based on def.width / def.height

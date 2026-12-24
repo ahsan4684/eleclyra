@@ -43,6 +43,52 @@ export interface KernelSnapshot {
  * Pure TypeScript/WASM with zero DOM/React/Worker dependencies so it runs identically
  * in Web Workers and Vitest integration suites.
  */
+/**
+ * WS2812 data path: each strip a sketch showed starts at its MCU pin (series resistors allowed), gives its first
+ * pixel to the LED on that wire and the rest to whatever hangs on that LED's DOUT.
+ */
+function addressableColours(
+  mcus: ReadonlyMap<string, VirtualMCU>,
+  components: CircuitDocument['components'],
+  netlist: CompiledNetlist,
+  volts: Float64Array,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  const node = (id: string, pin: string): number => netlist.pinToNode[`${id}:${pin}`] ?? 0;
+  const leds = components.filter((c) => c.props.deviceId === 'ws2812b');
+  if (!leds.length) return out;
+  for (const [mcuId, mcu] of mcus) {
+    for (const strip of mcu.ledStrips()) {
+      const wired = new Set([node(mcuId, strip.pinId)]);
+      wired.delete(0);
+      for (const n of wired) {
+        for (const r of components) {
+          if (r.type !== 'resistor') continue;
+          const a = node(r.id, 'a');
+          const b = node(r.id, 'b');
+          if (a === n && b > 0) wired.add(b);
+          if (b === n && a > 0) wired.add(a);
+        }
+      }
+      const seen = new Set<string>();
+      let layer = leds.filter((c) => wired.has(node(c.id, 'din')));
+      for (let i = 0; layer.length > 0; i++) {
+        const next: typeof leds = [];
+        for (const led of layer) {
+          seen.add(led.id);
+          const powered = (volts[node(led.id, 'vdd')] ?? 0) - (volts[node(led.id, 'gnd')] ?? 0) > 3;
+          // an LED the data does not reach keeps showing nothing
+          out[led.id] = `#${(powered && i < strip.pixels.length ? strip.pixels[i]! & 0xffffff : 0).toString(16).padStart(6, '0')}`;
+          const dout = node(led.id, 'dout');
+          if (dout > 0) next.push(...leds.filter((c) => !seen.has(c.id) && node(c.id, 'din') === dout));
+        }
+        layer = next;
+      }
+    }
+  }
+  return out;
+}
+
 export class SimulationKernel {
   private doc: CircuitDocument;
   private expanded: ExpandedCircuit;
@@ -65,6 +111,8 @@ export class SimulationKernel {
   private logicChannels: LogicChannelMeta[] = [];
   private lastLogicMask = 0;
   private hasEmittedInitialLogic = false;
+  /** Source-level debugger (src/debugger); null unless the worker attaches one */
+  public debug: { beforeAdvance(mcus: ReadonlyMap<string, VirtualMCU>): void; shouldStop(): boolean } | null = null;
 
   constructor(initialDoc: CircuitDocument) {
     this.doc = initialDoc;
@@ -151,6 +199,8 @@ export class SimulationKernel {
   }
 
   loadDocument(doc: CircuitDocument, resetState: boolean): void {
+    // another circuit reuses ids such as mcu1: it must not inherit this one's EEPROM
+    if (resetState && doc.name !== this.doc?.name) for (const mcu of this.mcus.values()) mcu.eraseEeprom();
     this.doc = doc;
     this.expanded = expandCustomSubcircuits(doc.components, doc.wires, doc.customIcs);
     this.netlist = compileNetlist(doc.components, doc.wires, doc.customIcs);
@@ -189,6 +239,10 @@ export class SimulationKernel {
     // Run 1 zero-time inspection pass to refresh telemetry & FPGA compile metrics
     this.lastFpgaStates = this.digital.syncFpgaCode(this.doc.components);
     this.refreshMcuTelemetry();
+  }
+
+  serialWrite(componentId: string, text: string): void {
+    this.mcus.get(componentId)?.serialWrite(text);
   }
 
   flashMcu(componentId: string, code: string, mode: 'c' | 'asm', clockHz: number): void {
@@ -312,13 +366,30 @@ export class SimulationKernel {
     this.lastMcuStates = map;
   }
 
+  /** 1/50 of the fastest RC half-period seen at a 555 threshold pin. */
+  private timer555Step(id: string): number {
+    const pins = this.netlist.pinToNode;
+    const node = pins[`${id}:thres`];
+    if (node === undefined || node <= 0) return Infinity;
+    let r = Infinity;
+    let c = 0;
+    for (const p of this.doc.components) {
+      if (pins[`${p.id}:a`] !== node && pins[`${p.id}:b`] !== node) continue;
+      if (p.type === 'resistor') r = Math.min(r, Math.max(1, Number(p.props.resistance ?? 1000)));
+      else if (p.type === 'capacitor') c += Number(p.props.capacitance ?? 1e-6);
+    }
+    return c > 0 && Number.isFinite(r) ? (0.693 * r * c) / 50 : Infinity;
+  }
+
   /**
    * Computes optimal sub-step dt based on fastest AC/Clock/PWM source and target sim span.
    */
   public chooseSubStep(totalDtSec: number): number {
     let dt = 100e-6; // 100us nominal (10 kHz)
     for (const comp of this.doc.components) {
-      if (comp.type === 'func_gen') {
+      const waveCurrent =
+        comp.type === 'current_source' && !comp.props.deviceId && !['dc', 'pwl'].includes(String(comp.props.waveform ?? 'dc'));
+      if (comp.type === 'func_gen' || waveCurrent) {
         const freq = Math.max(0.5, Number(comp.props.frequency ?? 120));
         dt = Math.min(dt, 1 / (freq * 24));
       } else if (comp.type === 'clock') {
@@ -333,9 +404,18 @@ export class SimulationKernel {
         }
       }
     }
-    dt = Math.max(10e-6, Math.min(250e-6, dt));
+    for (const comp of this.doc.components) {
+      if (comp.type === 'servo_motor') {
+        dt = Math.min(dt, 25e-6); // resolve 0.5..2.5 ms control pulses
+      } else if (comp.type === 'timer_555') {
+        dt = Math.min(dt, this.timer555Step(comp.id));
+      }
+    }
+    // Only analog wave sources may go below 10 us (needed above ~4 kHz); digital clocks keep the floor
+    const fastWave = this.doc.components.some((c) => c.type === 'func_gen' && Number(c.props.frequency ?? 120) > 10_000);
+    dt = Math.max(fastWave ? 0.2e-6 : 10e-6, Math.min(250e-6, dt));
     if (totalDtSec < dt) {
-      dt = Math.max(1e-6, totalDtSec);
+      dt = Math.min(dt, Math.max(1e-6, totalDtSec));
     }
     return dt;
   }
@@ -364,6 +444,7 @@ export class SimulationKernel {
    */
   advance(totalDtSec: number, maxSubSteps = 240, maxWallMs = 30): KernelSnapshot {
     const startWall = performance.now();
+    this.debug?.beforeAdvance(this.mcus);
     const subDt = this.chooseSubStep(totalDtSec);
     const wanted = Math.max(1, Math.round(totalDtSec / subDt));
     const stepsNeeded = Math.min(maxSubSteps, wanted);
@@ -386,6 +467,7 @@ export class SimulationKernel {
     let lastRelayClosed: Record<string, boolean> = {};
     let lastDmm: Record<string, DmmTelemetry> = {};
     let lastLcdLines: Record<string, [string, string]> = {};
+    let lastDisplays: Record<string, import('../protocol/display.ts').DeviceDisplay> = {};
     const lastScriptErrors: Record<string, string> = {};
 
     for (let s = 0; s < stepsNeeded; s++) {
@@ -437,6 +519,7 @@ export class SimulationKernel {
         logicByComp[k] = v;
       }
       lastLcdLines = digRes.lcdLinesByComp;
+      lastDisplays = digRes.displays;
       this.lastFpgaStates = digRes.fpgaTelemetry;
 
       // 3. Solve MNA Analog + Mixed-Signal Matrix
@@ -487,6 +570,8 @@ export class SimulationKernel {
         }
       }
 
+      if (this.debug?.shouldStop()) break; // breakpoint hit: the whole circuit stops here
+
       if (s >= 4 && performance.now() - startWall > maxWallMs) {
         break;
       }
@@ -534,6 +619,7 @@ export class SimulationKernel {
       this.doc.customIcs,
     );
 
+    const rgb = addressableColours(this.mcus, this.doc.components, this.netlist, this.lastNodeVoltages);
     const compTel: Record<string, ComponentTelemetry> = {};
     for (const comp of this.doc.components) {
       compTel[comp.id] = {
@@ -548,7 +634,9 @@ export class SimulationKernel {
         latchState: lastLatchState[comp.id],
         logicStates: logicByComp[comp.id],
         relayClosed: lastRelayClosed[comp.id],
+        rgb: rgb[comp.id],
         lcdLines: lastLcdLines[comp.id],
+        display: lastDisplays[comp.id],
         scriptError: lastScriptErrors[comp.id],
         dmm: lastDmm[comp.id],
       };

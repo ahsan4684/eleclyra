@@ -1,5 +1,7 @@
 import { UartLog } from './uartLog.ts';
 import {
+  AVREEPROM,
+  EEPROMMemoryBackend,
   AVRADC,
   AVRClock,
   AVRIOPort,
@@ -29,24 +31,28 @@ import {
   parseElf32,
   parseIntelHex,
 } from './firmwareParsers.ts';
+import { AVR_CHIPS, CLASSIC_SRAM_BYTES, type AvrChip, type AvrChipId, type AvrPortName } from './avrChips.ts';
 import { buildAvrRegisters } from './registerMaps.ts';
+import { SketchCapableMcu } from './sketchMcu.ts';
 import {
-  VirtualMCU,
   type FirmwareBinaryPayload,
   type FirmwareLoadResult,
+  type McuArchitectureId,
   type McuPinMappingEntry,
 } from './virtualMcu.ts';
 
 export interface AvrPinRoute {
   pinId: string;
-  port: 'B' | 'C' | 'D';
+  port: AvrPortName;
   bit: number;
   adcChannel?: number;
 }
 
 export interface AvrBoardVariantMeta {
-  architecture?: 'avr_atmega328p' | 'avr_nano' | 'avr_mega' | 'avr_leonardo' | 'avr_attiny85';
+  architecture?: string;
   displayName?: string;
+  /** Silicon to emulate for uploaded binaries (register map, vectors, timers, USART, ADC). Default ATmega328P. */
+  chip?: AvrChipId;
   pinRoutes?: AvrPinRoute[];
   pinMappings?: McuPinMappingEntry[];
 }
@@ -250,31 +256,39 @@ export function buildDefaultAvrBlinkPwmHex(): string {
   return buildIntelHex(bytes, 0);
 }
 
+/** Minimal blink for the other chips (SBI/CBI on the board LED), shown while there is no sketch and no upload */
+export function buildAvrBlinkHex(ddrIo: number, portIo: number, bit: number): string {
+  const bitOp = (op: number, io: number) => op | ((io & 0x1f) << 3) | (bit & 7);
+  // ldi r18,d; ldi r24,0xff; ldi r25,0xff; 1: sbiw r24,1; brne 1b; dec r18; brne 1b
+  const wait = [0xe220, 0xef8f, 0xef9f, 0x9701, 0xf7f1, 0x952a, 0xf7e1];
+  const words = [bitOp(0x9a00, ddrIo), bitOp(0x9a00, portIo), ...wait, bitOp(0x9800, portIo), ...wait];
+  words.push(0xc000 | ((-words.length) & 0x0fff)); // rjmp back to the SBI PORT
+  return buildIntelHex(new Uint8Array(words.flatMap((w) => [w & 0xff, w >> 8])), 0);
+}
+
 /**
  * Genuine ATmega328P (Arduino Uno) emulator powered by `avr8js` executing compiled
- * AVR `.hex`, `.elf`, or `.bin` machine code instruction-by-instruction inside the Web Worker.
+ * AVR `.hex`, `.elf`, or `.bin` machine code instruction-by-instruction inside the Web Worker. ATmega8/16/32/2560 use
+ * their own register maps (avrChips.ts). Arduino sketches run through the built-in compiler (sketchMcu.ts).
  */
-export class AvrMcuInstance extends VirtualMCU {
-  readonly architecture: 'avr_atmega328p' | 'avr_nano' | 'avr_mega' | 'avr_leonardo' | 'avr_attiny85';
+export class AvrMcuInstance extends SketchCapableMcu {
+  readonly architecture: McuArchitectureId;
   readonly displayName: string;
   readonly defaultVdd = 5.0;
   readonly pinMappings: McuPinMappingEntry[];
   private readonly pinRoutes: AvrPinRoute[];
+  /** Undefined for the ATmega328P family */
+  private readonly chip: AvrChip | undefined;
 
-  private cpu: CPU;
-  private portB: AVRIOPort;
-  private portC: AVRIOPort;
-  private portD: AVRIOPort;
-  private timer0: AVRTimer;
-  private timer1: AVRTimer;
-  private timer2: AVRTimer;
-  private clock: AVRClock;
-  private adc: AVRADC;
-  private usart: AVRUSART;
-  private spi: AVRSPI;
+  private cpu!: CPU;
+  private ports: Partial<Record<AvrPortName, AVRIOPort>> = {};
+  private adc!: AVRADC;
+  private usart!: AVRUSART;
+  /** Kept when the core is rebuilt: EEPROM survives a restart */
+  private eeprom: EEPROMMemoryBackend | undefined;
 
   private freqHz: number;
-  private programWords = new Uint16Array(0x8000);
+  private programWords: Uint16Array;
   private uart = new UartLog();
   private compiledOk = false;
   private compileErrors: Array<{ line: number; col: number; message: string }> = [];
@@ -284,9 +298,10 @@ export class AvrMcuInstance extends VirtualMCU {
 
   constructor(freqHz = 16_000_000, meta?: AvrBoardVariantMeta) {
     super();
-    this.architecture = meta?.architecture ?? 'avr_atmega328p';
-    this.displayName = meta?.displayName ?? 'ATmega328P (avr8js)';
-    this.pinRoutes = meta?.pinRoutes ?? AVR_PIN_ROUTES;
+    this.architecture = (meta?.architecture ?? 'avr_atmega328p') as McuArchitectureId;
+    this.chip = meta?.chip && meta.chip !== 'atmega328p' ? AVR_CHIPS[meta.chip] : undefined;
+    this.displayName = meta?.displayName ?? `${this.chip?.name ?? 'ATmega328P'} (avr8js)`;
+    this.pinRoutes = meta?.pinRoutes ?? this.chip?.routes ?? AVR_PIN_ROUTES;
     this.pinMappings =
       meta?.pinMappings ??
       this.pinRoutes.map((r, idx) => ({
@@ -298,35 +313,62 @@ export class AvrMcuInstance extends VirtualMCU {
         roles: r.adcChannel !== undefined ? ['gpio', 'adc'] : ['gpio', 'pwm'],
       }));
     this.freqHz = freqHz;
-    this.cpu = new CPU(this.programWords);
-    this.portB = new AVRIOPort(this.cpu, portBConfig);
-    this.portC = new AVRIOPort(this.cpu, portCConfig);
-    this.portD = new AVRIOPort(this.cpu, portDConfig);
-    this.timer0 = new AVRTimer(this.cpu, timer0Config);
-    this.timer1 = new AVRTimer(this.cpu, timer1Config);
-    this.timer2 = new AVRTimer(this.cpu, timer2Config);
-    this.clock = new AVRClock(this.cpu, freqHz, clockConfig);
-    this.adc = new AVRADC(this.cpu, adcConfig);
-    this.usart = new AVRUSART(this.cpu, usart0Config, freqHz);
-    this.spi = new AVRSPI(this.cpu, spiConfig, freqHz);
+    this.programWords = new Uint16Array(this.chip?.flashWords ?? 0x8000).fill(0xffff);
+    this.buildCore();
 
-    void this.timer0;
-    void this.timer1;
-    void this.timer2;
-    void this.clock;
-    void this.spi;
+    // Load default blink firmware so a freshly placed chip runs out of the box
+    this.loadDemo(freqHz);
+  }
 
+  /** Power-on state: CPU, ports and peripherals */
+  private buildCore(): void {
+    if (this.chip) {
+      this.cpu = new CPU(this.programWords, this.chip.ramEnd < 0x900 ? CLASSIC_SRAM_BYTES : this.chip.ramEnd + 1 - 0x100);
+      const core = this.chip.build(this.cpu, this.freqHz, (bytes) => (this.eeprom ??= new EEPROMMemoryBackend(bytes)));
+      this.ports = core.ports;
+      this.adc = core.adc;
+      this.usart = core.usart;
+    } else {
+      this.cpu = new CPU(this.programWords);
+      this.ports = {
+        B: new AVRIOPort(this.cpu, portBConfig),
+        C: new AVRIOPort(this.cpu, portCConfig),
+        D: new AVRIOPort(this.cpu, portDConfig),
+      };
+      new AVRTimer(this.cpu, timer0Config);
+      new AVRTimer(this.cpu, timer1Config);
+      new AVRTimer(this.cpu, timer2Config);
+      new AVRClock(this.cpu, this.freqHz, clockConfig);
+      this.adc = new AVRADC(this.cpu, adcConfig);
+      this.usart = new AVRUSART(this.cpu, usart0Config, this.freqHz);
+      new AVRSPI(this.cpu, spiConfig, this.freqHz);
+      new AVREEPROM(this.cpu, (this.eeprom ??= new EEPROMMemoryBackend(1024)));
+    }
     this.adc.avcc = 5.0;
     this.adc.aref = 5.0;
     this.usart.onByteTransmit = (val: number) => {
       this.uart.put(val & 0xff);
     };
+  }
 
-    // Load default AVR blink+UART firmware so freshly placed ATmega328P runs out of the box
-    this.loadBinary(
-      { format: 'hex', data: buildDefaultAvrBlinkHex(), fileName: 'atmega328p_boot.hex' },
-      freqHz,
+  protected eraseNativeEeprom(): void {
+    this.eeprom?.memory.fill(0xff);
+  }
+
+  protected loadDemo(clockHz: number): FirmwareLoadResult {
+    const led = this.chip?.led;
+    const res = this.loadBinary(
+      led
+        ? { format: 'hex', data: buildAvrBlinkHex(led.ddrIo, led.portIo, led.bit), fileName: 'blink_boot.hex' }
+        : { format: 'hex', data: buildDefaultAvrBlinkHex(), fileName: 'atmega328p_boot.hex' },
+      clockHz,
     );
+    this.demoActive = true;
+    return res;
+  }
+
+  protected nativeState(): FirmwareLoadResult {
+    return { ok: this.compiledOk, errors: this.compileErrors };
   }
 
   private writeFlashBytes(bytes: Uint8Array, baseAddress = 0): void {
@@ -340,25 +382,7 @@ export class AvrMcuInstance extends VirtualMCU {
     this.wordCount = Math.ceil(bytes.length / 2);
   }
 
-  loadSource(_code: string, mode: 'c' | 'asm', clockHz: number): FirmwareLoadResult {
-    this.freqHz = Math.max(100_000, clockHz);
-    this.mode = mode;
-    // Allow inline Intel HEX pasted in editor directly, otherwise remind user to Compile via GCC endpoint or upload .hex/.elf
-    const trimmed = _code.trim();
-    if (trimmed.startsWith(':')) {
-      return this.loadBinary({ format: 'hex', data: trimmed, fileName: 'inline.hex' }, clockHz);
-    }
-    // Keep existing loaded binary active until remote avr-gcc compiles or user uploads .hex
-    if (!this.compiledOk) {
-      this.loadBinary(
-        { format: 'hex', data: buildDefaultAvrBlinkHex(), fileName: 'atmega328p_boot.hex' },
-        clockHz,
-      );
-    }
-    return { ok: this.compiledOk, errors: this.compileErrors };
-  }
-
-  loadBinary(payload: FirmwareBinaryPayload, clockHz: number): FirmwareLoadResult {
+  protected loadNative(payload: FirmwareBinaryPayload, clockHz: number): FirmwareLoadResult {
     this.freqHz = Math.max(100_000, clockHz);
     this.mode = payload.format;
     this.firmwareName = payload.fileName;
@@ -378,10 +402,13 @@ export class AvrMcuInstance extends VirtualMCU {
         bytes = decodeBase64ToBytes(payload.data);
       }
 
+      if (baseAddr + bytes.length > this.programWords.length * 2) {
+        throw new Error(`Program does not fit the ${this.programWords.length / 512} KB flash of this chip.`);
+      }
       this.writeFlashBytes(bytes, baseAddr);
       this.compiledOk = true;
       this.compileErrors = [];
-      this.reset();
+      this.resetNative();
       return { ok: true, errors: [] };
     } catch (err) {
       const msg =
@@ -392,26 +419,18 @@ export class AvrMcuInstance extends VirtualMCU {
             : 'Invalid AVR firmware binary.';
       this.compiledOk = false;
       this.compileErrors = [{ line: 1, col: 1, message: msg }];
-      this.reset();
+      this.resetNative();
       return { ok: false, errors: this.compileErrors };
     }
   }
 
-  reset(): void {
+  protected resetNative(): void {
     this.uart.clear();
-    this.cpu.reset();
-    this.cpu.progMem.set(this.programWords);
-    this.usart.reset();
-    this.spi.reset();
+    this.buildCore();
+    if (this.chip) this.cpu.SP = this.chip.ramEnd;
   }
 
-  private getPort(port: 'B' | 'C' | 'D'): AVRIOPort {
-    if (port === 'B') return this.portB;
-    if (port === 'C') return this.portC;
-    return this.portD;
-  }
-
-  syncInputsFromMna(
+  protected syncNative(
     comp: PlacedComponent,
     netlist: CompiledNetlist,
     nodeVoltages: Float64Array,
@@ -419,7 +438,8 @@ export class AvrMcuInstance extends VirtualMCU {
     for (const route of this.pinRoutes) {
       const node = netlist.pinToNode[`${comp.id}:${route.pinId}`] ?? 0;
       const v = nodeVoltages[node] ?? 0;
-      const port = this.getPort(route.port);
+      const port = this.ports[route.port];
+      if (!port) continue;
       const st = port.pinState(route.bit);
       if (st === PinState.Input || st === PinState.InputPullUp) {
         port.setPin(route.bit, v >= 2.5);
@@ -430,9 +450,11 @@ export class AvrMcuInstance extends VirtualMCU {
     }
   }
 
-  step(dtSec: number): void {
+  protected stepNative(dtSec: number): void {
     if (!this.compiledOk) return;
     this.uart.now += dtSec;
+    // writeByte refuses while the receiver is off or still shifting the previous byte
+    if (this.rxPending.length > 0 && this.usart.writeByte(this.rxPending[0]!) !== false) this.rxPending.shift();
     // Cap cycle burst per sub-step so Web Worker runs cleanly at 60fps
     const targetCycles = Math.max(1, Math.min(48_000, Math.round(dtSec * this.freqHz)));
     const stopAt = this.cpu.cycles + targetCycles;
@@ -442,12 +464,14 @@ export class AvrMcuInstance extends VirtualMCU {
     }
   }
 
-  getMnaDrivers(comp: PlacedComponent, netlist: CompiledNetlist): MixedSignalDriver[] {
+  protected nativeDrivers(comp: PlacedComponent, netlist: CompiledNetlist): MixedSignalDriver[] {
     const drivers: MixedSignalDriver[] = [];
     for (const route of this.pinRoutes) {
       const node = netlist.pinToNode[`${comp.id}:${route.pinId}`] ?? 0;
       if (node <= 0) continue;
-      const st = this.getPort(route.port).pinState(route.bit);
+      const port = this.ports[route.port];
+      if (!port) continue;
+      const st = port.pinState(route.bit);
       let state: LogicValue = 'Z';
       let pullup = false;
       if (st === PinState.High) state = '1';
@@ -467,7 +491,56 @@ export class AvrMcuInstance extends VirtualMCU {
     return drivers;
   }
 
-  getTelemetry(): McuTelemetry {
+  private adcReadings(): number[] {
+    return Array.from({ length: this.adc.channelValues.length }, (_, c) =>
+      Math.round((Number(this.adc.channelValues[c] ?? 0) / 5.0) * 1023),
+    );
+  }
+
+  /** Telemetry of the non-328P chips: GPIO bit n is route n (the Arduino pin number) */
+  private chipTelemetry(chip: AvrChip): McuTelemetry {
+    const data = this.cpu.data;
+    let gpioDir = 0;
+    let gpioOut = 0;
+    let gpioIn = 0;
+    this.pinRoutes.slice(0, 32).forEach((r, n) => {
+      const io = chip.io[r.port];
+      if (!io) return;
+      gpioDir |= ((data[io.DDR]! >> r.bit) & 1) << n;
+      gpioOut |= ((data[io.PORT]! >> r.bit) & 1) << n;
+      gpioIn |= ((data[io.PIN]! >> r.bit) & 1) << n;
+    });
+    const pc = this.cpu.pc * 2;
+    const entry = (group: string, name: string, addr: number, width: 8 | 16 | 32, value: number) => ({ group, name, addr, width, value });
+    return {
+      pc,
+      cycles: this.cpu.cycles,
+      registers: Array.from(data.subarray(0, 32)),
+      regMap: [
+        entry('Core', 'PC', -1, 32, pc),
+        entry('Core', 'CYCLES', -1, 32, this.cpu.cycles >>> 0),
+        ...Array.from({ length: 32 }, (_, r) => entry('Core (R0–R31)', `R${r}`, r, 8, data[r] ?? 0)),
+        ...chip.registers.map(([group, name, addr]) => entry(group, name, addr, 8, data[addr] ?? 0)),
+      ],
+      gpioDir: gpioDir >>> 0,
+      gpioOut: gpioOut >>> 0,
+      gpioIn: gpioIn >>> 0,
+      pwmDuty: chip.ocr.map((a) => data[a] ?? 0),
+      adcValues: this.adcReadings(),
+      uartOutput: this.uart.text(),
+      uartLog: this.uart.entries(),
+      compiled: this.compiledOk,
+      compileErrors: this.compileErrors,
+      instructionCount: this.wordCount,
+      disassembly: [`// ${chip.name} Flash: ${this.wordCount} AVR words (PC = 0x${pc.toString(16)})`],
+      mode: this.mode,
+      arch: this.architecture,
+      firmwareName: this.firmwareName,
+    };
+  }
+
+  protected nativeTelemetry(): McuTelemetry {
+    if (this.chip) return this.chipTelemetry(this.chip);
     const registers = Array.from(this.cpu.data.subarray(0, 32));
     const portBOut = this.cpu.data[portBConfig.PORT] ?? 0;
     const portDOut = this.cpu.data[portDConfig.PORT] ?? 0;
@@ -481,11 +554,7 @@ export class AvrMcuInstance extends VirtualMCU {
       (((this.cpu.data[portBConfig.PIN] ?? 0) & 0x3f) << 8) |
       ((this.cpu.data[portDConfig.PIN] ?? 0) & 0xff);
 
-    const adcValues: number[] = [];
-    for (let c = 0; c < 6; c++) {
-      const v = Number(this.adc.channelValues[c] ?? 0);
-      adcValues.push(Math.round((v / 5.0) * 1023));
-    }
+    const adcValues = this.adcReadings().slice(0, 6);
 
     const uartOutput = this.uart.text();
 

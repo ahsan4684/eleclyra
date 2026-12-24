@@ -9,6 +9,7 @@ import type { NamedPartSeed } from './namedParts.ts';
  */
 
 import { registerWave3Parts } from './namedPartsWave3.ts';
+import { registerPartsExtra } from '../engine/parts-extra/catalogParts.ts';
 import { SUBCATEGORY_BY_ID } from './taxonomy.ts';
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
@@ -919,5 +920,6 @@ for (const [mpn, name, c, pkg] of [
 add('DMM-TRMS', 'Digital Multimeter 4000-count True-RMS (DMM)', 'dmm', 'interface', 'if_dmm', 'V A Ω Hz F diode', 'Handheld', 'Generic', 'Handheld DMM: DC/AC volts (10 MΩ), DC/AC amps (shunt burden + fuse), ohms, continuity, diode, capacitance, frequency. Red lead in VΩ or A jack, black in COM.', { mode: 'dcv', range: 'auto' }, ['multimeter', 'dmm', 'voltmeter', 'ammeter', 'ohmmeter', 'fluke', 'uni-t', 'meter', 'continuity tester']);
 
 registerWave3Parts(add, out);
+registerPartsExtra(add, out);
 
 export const EXTRA_NAMED_PARTS: NamedPartSeed[] = out;

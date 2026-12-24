@@ -616,14 +616,52 @@ dev('gps_neo6m', {
   schemas: [range('latitude', 'Latitude', 'deg', -90, 90, 0.0001), range('longitude', 'Longitude', 'deg', -180, 180, 0.0001)],
 });
 const RADIOS: Array<[string, string, string, string, string]> = [
-  ['rf_hc05', 'HC-05', 'HC-05 Bluetooth Serial Module', 'state:STATE~ rxd:RXD~ txd:TXD~', 'gnd! vcc! en:EN~'],
-  ['rf_nrf24', 'nRF24', 'nRF24L01+ 2.4 GHz Transceiver', 'gnd! vcc! ce:CE~ csn:CSN~', 'sck:SCK~ mosi:MOSI~ miso:MISO~ irq:IRQ~'],
-  ['rf_lora', 'LoRa', 'SX1278 LoRa Radio (Ra-02)', 'gnd! vcc! rst:RST~ dio0:DIO0~', 'nss:NSS~ mosi:MOSI~ miso:MISO~ sck:SCK~'],
-  ['rf_rc522', 'RC522', 'MFRC522 RFID Reader', 'vcc:3V3! rst:RST~ gnd! irq:IRQ~', 'miso:MISO~ mosi:MOSI~ sck:SCK~ sda:SDA/SS~'],
-  ['rf_sim800', 'SIM800L', 'SIM800L GSM/GPRS Module', 'vcc! rst:RST~ rxd:RXD~ txd:TXD~', 'gnd! mic:MIC~ spk:SPK~ ring:RING~'],
-  ['rf_433tx', '433TX', '433 MHz RF Transmitter', 'data:DATA~', 'vcc! gnd!'],
-  ['rf_433rx', '433RX', '433 MHz RF Receiver', 'data:DATA~', 'vcc! gnd!'],
+  ['rf_hc05', 'HC-05', 'HC-05 Bluetooth Serial Module', 'state:STATE> rxd:RXD< txd:TXD>', 'gnd! vcc! en:EN<'],
+  ['rf_nrf24', 'nRF24', 'nRF24L01+ 2.4 GHz Transceiver', 'gnd! vcc! ce:CE< csn:CSN<', 'sck:SCK< mosi:MOSI< miso:MISO> irq:IRQ>'],
+  ['rf_lora', 'LoRa', 'SX1278 LoRa Radio (Ra-02)', 'gnd! vcc! rst:RST= dio0:DIO0>', 'nss:NSS< mosi:MOSI< miso:MISO> sck:SCK<'],
+  ['rf_rc522', 'RC522', 'MFRC522 RFID Reader', 'vcc:3V3! rst:RST< gnd! irq:IRQ~', 'miso:MISO> mosi:MOSI< sck:SCK< sda:SDA/SS<'],
+  ['rf_sim800', 'SIM800L', 'SIM800L GSM/GPRS Module', 'vcc! rst:RST= rxd:RXD< txd:TXD>', 'gnd! mic:MIC~ spk:SPK~ ring:RING>'],
+  ['rf_433tx', '433TX', '433 MHz RF Transmitter', 'data:DATA<', 'vcc! gnd!'],
+  ['rf_433rx', '433RX', '433 MHz RF Receiver', 'data:DATA>', 'vcc! gnd!'],
 ];
+/** Radios with a behaviour model (`parts-extra/modules.ts`) */
+const MODELLED: Record<string, Pick<Spec, 'desc' | 'props' | 'schemas'>> = {
+  rf_hc05: {
+    desc: 'Paired with a virtual phone at 9600 baud: it sends the text set here on TXD and shows what arrives on RXD. EN high answers AT commands. No radio or pairing is simulated.',
+    props: { paired: true, phoneSends: '', baud: 9600, vdd: 3.3, simStepUs: 20 },
+    schemas: [bool('paired', 'Phone Connected'), { key: 'phoneSends', label: 'Phone Sends', kind: 'code' }],
+  },
+  rf_nrf24: {
+    desc: 'SPI registers, FIFOs, CE and IRQ with a virtual peer that ACKs what you send and transmits the text set here. RF behaviour is not simulated.',
+    props: { peerAcks: true, rxText: '', vdd: 3.3, simStepUs: 20 },
+    schemas: [bool('peerAcks', 'Peer ACKs'), { key: 'rxText', label: 'Peer Sends', kind: 'code' }],
+  },
+  rf_rc522: {
+    desc: 'SPI registers and FIFO with a virtual card: REQA and anticollision return its UID. Authentication and block access are not modelled.',
+    props: { cardPresent: false, cardUid: 'DEADBEEF', vdd: 3.3 },
+    schemas: [bool('cardPresent', 'Card On Reader'), { key: 'cardUid', label: 'Card UID (hex)', kind: 'code' }],
+  },
+  rf_lora: {
+    desc: 'SX1278 SPI registers and FIFO in LoRa mode: TX done, RX done and DIO0 work, a virtual peer sends the text set here. RF behaviour is not simulated.',
+    props: { rxText: '', vdd: 3.3, simStepUs: 20 },
+    schemas: [{ key: 'rxText', label: 'Peer Sends', kind: 'code' }],
+  },
+  rf_sim800: {
+    desc: 'AT commands on RXD/TXD at 9600 baud: status queries, calls and text-mode SMS with a virtual phone. No mobile network is simulated.',
+    props: { phoneSends: '', baud: 9600, simStepUs: 20 },
+    schemas: [{ key: 'phoneSends', label: 'Phone Sends SMS', kind: 'code' }],
+  },
+  rf_433tx: {
+    desc: 'On-off keyed transmitter: serial data keyed into DATA (idle low) appears on a virtual receiver. The radio wave is not simulated.',
+    props: { baud: 2400, simStepUs: 20 },
+    schemas: [range('baud', 'Data rate', 'baud', 300, 9600, 100)],
+  },
+  rf_433rx: {
+    desc: 'On-off keyed receiver: a virtual remote sends the text set here as serial data on DATA (idle low). The radio wave is not simulated.',
+    props: { remoteSends: '', baud: 2400, simStepUs: 20 },
+    schemas: [{ key: 'remoteSends', label: 'Remote Sends', kind: 'code' }, range('baud', 'Data rate', 'baud', 300, 9600, 100)],
+  },
+};
 for (const [id, short, name, l, r] of RADIOS) {
   dev(id, {
     type: 'comparator',
@@ -633,6 +671,7 @@ for (const [id, short, name, l, r] of RADIOS) {
     desc: 'Real module pinout and supply current for wiring practice. The radio link and its protocol are NOT simulated.',
     l,
     r,
+    ...MODELLED[id],
   });
 }
 

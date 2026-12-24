@@ -58,7 +58,7 @@ export interface Footprint {
   heightMm: number;
 }
 
-export const MAX_FOOTPRINT_PINS = 64;
+export const MAX_FOOTPRINT_PINS = 200;
 
 const cache = new Map<string, Footprint | null>();
 
@@ -512,6 +512,12 @@ export function resolvePartFootprint(
 ): ResolvedFootprint | { error: string } {
   const footprint = parseFootprint(footprintId);
   if (!footprint) return { error: `Unknown footprint '${footprintId}'` };
+  // Boards saved before all their ground pins existed keep their smaller footprint: the extra grounds are the
+  // same copper as `gnd`, so they can go without a pad.
+  if (ctx.type === 'mcu_rp2040' && footprint.pinCount < defPinIds.length) {
+    const needed = defPinIds.filter((id) => !/^gnd[4-8]$/.test(id));
+    if (needed.length <= footprint.pinCount) defPinIds = needed;
+  }
   if (footprint.pinCount < defPinIds.length) {
     return { error: `${footprint.id} has ${footprint.pinCount} pads but the part needs ${defPinIds.length}` };
   }

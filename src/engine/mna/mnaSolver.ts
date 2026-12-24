@@ -28,12 +28,17 @@ import {
   type StampEnv,
   type TelemetryEnv,
 } from './parametricStamp.ts';
+import { sourceDeviceBranches, sourceDeviceTelemetry, stampSourceDevice } from '../sources/stamp.ts';
 
 /** Supply voltage of a development-board power header pin (`3v3`, `3v32`, `5v` …), or null for other pins */
+const railVoltages = new Map<string, number | null>();
 function boardRailVoltage(pinId: string): number | null {
-  if (/^3v3\d*$/.test(pinId)) return 3.3;
-  if (/^5v\d*$/.test(pinId)) return 5.0;
-  return null;
+  let v = railVoltages.get(pinId);
+  if (v === undefined) {
+    v = /^3v3\d*$/.test(pinId) ? 3.3 : /^5v\d*$/.test(pinId) ? 5.0 : null;
+    railVoltages.set(pinId, v);
+  }
+  return v;
 }
 
 export interface MixedSignalDriver {
@@ -71,6 +76,8 @@ export interface MnaSolveResult {
  * Shockley diodes/LEDs/Zeners, Ebers-Moll NPN/PNP BJTs, Shichman-Hodges NMOS/PMOS,
  * relays, saturating Op-Amps, and mixed-signal CMOS pin drivers.
  */
+const TRAPZ_SAFE = new Set(['ground', 'func_gen', 'dc_source', 'resistor', 'capacitor', 'inductor']);
+
 export class MnaSolver {
   private sys = new LinearSystem(64);
   private prevVoltages = new Float64Array(0);
@@ -81,11 +88,14 @@ export class MnaSolver {
   private bjtPrevVbc = this.pState.bjtPrevVbc;
   private diodePrevVd = this.pState.diodePrevVd;
   private relayState = new Map<string, boolean>();
+  private pinCaches = new WeakMap<CompiledNetlist['pinToNode'], Map<string, Map<string, number>>>();
 
   resetState(): void {
     this.prevVoltages.fill(0);
     this.capPrevV.clear();
     this.indPrevI.clear();
+    this.pState.capPrevI.clear();
+    this.pState.indPrevV.clear();
     this.bjtPrevVbe.clear();
     this.bjtPrevVbc.clear();
     this.diodePrevVd.clear();
@@ -112,7 +122,7 @@ export class MnaSolver {
     const branchIndex = new Map<string, number>();
     let branchCount = 0;
     for (const comp of components) {
-      const cnt = countComponentBranches(comp.type);
+      const cnt = sourceDeviceBranches(comp) ?? countComponentBranches(comp.type);
       if (cnt > 0) {
         branchIndex.set(comp.id, nUnknownV + branchCount);
         branchCount += cnt;
@@ -125,6 +135,14 @@ export class MnaSolver {
       next.set(this.prevVoltages.subarray(0, Math.min(this.prevVoltages.length, nNodes)));
       this.prevVoltages = next;
     }
+
+    // Trapezoidal only for linear sine-driven or LC circuits (backward Euler damps resonance);
+    // switching edges would make it ring
+    this.pState.trapz =
+      (components.some((c) => c.type === 'func_gen')
+        ? components.every((c) => c.type !== 'func_gen' || (c.props.waveform ?? 'sine') === 'sine')
+        : components.some((c) => c.type === 'inductor') && components.some((c) => c.type === 'capacitor')) &&
+      components.every((c) => !c.props.deviceId && TRAPZ_SAFE.has(c.type));
 
     const xPrev = new Float64Array(totalDim);
     for (let n = 1; n < nNodes; n++) {
@@ -152,8 +170,25 @@ export class MnaSolver {
 
     // Helper: map 1-based node (or 0 for GND) to matrix index (-1 for GND)
     const matIdx = (node: number): number => node - 1;
-    const getPinNode = (compId: string, pinId: string): number =>
-      netlist.pinToNode[`${compId}:${pinId}`] ?? 0;
+    // Looked up many times per step: cached per netlist to avoid building `comp:pin` strings each time
+    let pinCache = this.pinCaches.get(netlist.pinToNode);
+    if (!pinCache) {
+      pinCache = new Map();
+      this.pinCaches.set(netlist.pinToNode, pinCache);
+    }
+    const getPinNode = (compId: string, pinId: string): number => {
+      let pins = pinCache.get(compId);
+      if (!pins) {
+        pins = new Map();
+        pinCache.set(compId, pins);
+      }
+      let node = pins.get(pinId);
+      if (node === undefined) {
+        node = netlist.pinToNode[`${compId}:${pinId}`] ?? 0;
+        pins.set(pinId, node);
+      }
+      return node;
+    };
 
     const maxNewtonIters = 56;
     let converged = false;
@@ -176,6 +211,7 @@ export class MnaSolver {
       iterBjtVbe.clear();
       iterBjtVbc.clear();
 
+      const opampLimit = new Map<number, number>();
       for (let iter = 0; iter < maxNewtonIters; iter++) {
         iterations = iter + 1;
         this.sys.reset(totalDim);
@@ -260,6 +296,7 @@ export class MnaSolver {
 
         // Stamp components
         for (const comp of components) {
+          if (stampSourceDevice(comp, t, stampEnv)) continue;
           switch (comp.type) {
             case 'ground':
               break;
@@ -325,6 +362,11 @@ export class MnaSolver {
             }
 
             case 'potentiometer': {
+              // Saved joysticks (joy_xy) are stored as 'potentiometer' with a deviceId: hand them to their model
+              if (comp.props.deviceId === 'joy_xy') {
+                stampParametricComponent(comp, stampEnv);
+                break;
+              }
               const nA = getPinNode(comp.id, 'a');
               const nB = getPinNode(comp.id, 'b');
               const nW = getPinNode(comp.id, 'w');
@@ -570,12 +612,13 @@ export class MnaSolver {
               const iP = matIdx(nP);
               const iN = matIdx(nN);
               if (iOut >= 0) {
+                opampLimit.set(iOut, 2 * rail);
                 this.sys.addMatrix(iOut, bIdx, 1);
                 this.sys.addMatrix(bIdx, iOut, 1);
               }
               if (iP >= 0) this.sys.addMatrix(bIdx, iP, -gm);
               if (iN >= 0) this.sys.addMatrix(bIdx, iN, gm);
-              this.sys.addMatrix(bIdx, bIdx, 1.0); // 1 ohm output impedance
+              this.sys.addMatrix(bIdx, bIdx, -1.0); // 1 ohm output impedance
               this.sys.addRhs(bIdx, vTarget - gm * vdiff);
               break;
             }
@@ -595,8 +638,15 @@ export class MnaSolver {
         const alpha = iter >= 6 ? 0.55 : 1.0;
         let maxDelta = 0;
         for (let i = 0; i < totalDim; i++) {
-          const nextVal = this.sys.solution[i]!;
-          if (!Number.isFinite(nextVal) || Math.abs(nextVal) > 1e5) return false;
+          let nextVal = this.sys.solution[i]!;
+          // Large but finite values are legitimate (shorted or open sources): only reject numeric blow-ups
+          if (!Number.isFinite(nextVal) || Math.abs(nextVal) > 1e12) return false;
+          // Keep early Newton steps of a saturating op-amp output near its rails
+          const lim = iter < 8 ? opampLimit.get(i) : undefined;
+          if (lim !== undefined && Math.abs(nextVal) > lim) {
+            nextVal = Math.sign(nextVal) * lim;
+            limitedThisIter = true;
+          }
           const diff = Math.abs(nextVal - xPrev[i]!);
           if (diff > maxDelta) maxDelta = diff;
           xPrev[i] = xPrev[i]! + alpha * (nextVal - xPrev[i]!);
@@ -672,6 +722,7 @@ export class MnaSolver {
       branchIndex,
       getPinNode,
       state: this.pState,
+      ledBrightnessByComp,
       pinCurrentsByComp,
       powerByComp,
       overloadedByComp,
@@ -690,6 +741,8 @@ export class MnaSolver {
 
     for (const comp of components) {
       const nv = (pinId: string) => nodeVoltages[getPinNode(comp.id, pinId)]!;
+
+      if (sourceDeviceTelemetry(comp, t, telemetryEnv)) continue;
 
       switch (comp.type) {
         case 'ground': {

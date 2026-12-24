@@ -31,13 +31,13 @@ const BitRow = memo(function BitRow({ entry }: { entry: McuRegisterEntry }) {
           <div
             key={b}
             title={`bit ${b}${label ? ` · ${label}` : ' · reserved'} = ${on ? 1 : 0}`}
-            className={`flex min-w-0 flex-1 flex-col items-center rounded border px-0.5 py-0.5 text-[8px] leading-tight ${
+            className={`flex min-w-0 flex-1 flex-col items-center rounded border px-0.5 py-0.5 text-[11px] leading-tight ${
               on
                 ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
                 : 'border-slate-700/70 bg-slate-950/70 text-slate-500'
             }`}
           >
-            <span className="font-mono text-[10px] font-bold">{on ? 1 : 0}</span>
+            <span className="font-mono text-[11px] font-bold">{on ? 1 : 0}</span>
             <span className="max-w-full truncate">{label || `b${b}`}</span>
           </div>
         );
@@ -126,7 +126,7 @@ export function RegisterInspector() {
           <Cpu className="h-4 w-4 shrink-0 text-amber-300" />
           <div className="min-w-0 leading-tight">
             <div className="text-xs font-bold tracking-wider text-amber-200 uppercase">Register Inspector</div>
-            <div className="truncate font-mono text-[10px] text-slate-400">
+            <div className="truncate font-mono text-[11px] text-slate-400">
               {target ? `${target.label} · ${tel?.arch ?? '…'} · ${total} registers` : 'no microcontroller in circuit'}
             </div>
           </div>
@@ -148,7 +148,7 @@ export function RegisterInspector() {
               key={m.id}
               type="button"
               onClick={() => setPinnedId(m.id)}
-              className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+              className={`rounded px-2 py-0.5 font-mono text-[11px] ${
                 target?.id === m.id ? 'bg-amber-500/25 text-amber-100' : 'bg-slate-900 text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -170,7 +170,7 @@ export function RegisterInspector() {
             className="w-full rounded border border-slate-700 bg-slate-950/80 py-1 pr-2 pl-7 text-[11px] text-slate-200 outline-none placeholder:text-slate-600 focus:border-amber-400/60"
           />
         </div>
-        <div className="flex overflow-hidden rounded border border-slate-700 text-[10px] font-semibold">
+        <div className="flex overflow-hidden rounded border border-slate-700 text-[11px] font-semibold">
           {(['hex', 'dec', 'bin'] as const).map((r) => (
             <button
               key={r}
@@ -201,7 +201,7 @@ export function RegisterInspector() {
               <button
                 type="button"
                 onClick={() => toggle(collapsed, group, setCollapsed)}
-                className="sticky top-0 z-10 flex w-full items-center gap-1 border-b border-slate-800 bg-slate-900/95 px-2 py-1 text-left text-[10px] font-bold tracking-wider text-slate-300 uppercase hover:bg-slate-800"
+                className="sticky top-0 z-10 flex w-full items-center gap-1 border-b border-slate-800 bg-slate-900/95 px-2 py-1 text-left text-[11px] font-bold tracking-wider text-slate-300 uppercase hover:bg-slate-800"
               >
                 {isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                 {group}
@@ -224,7 +224,7 @@ export function RegisterInspector() {
                         }`}
                       >
                         <span className="truncate text-slate-200">{r.name}</span>
-                        <span className="text-[10px] text-slate-500">{fmtAddr(r.addr)}</span>
+                        <span className="text-[11px] text-slate-500">{fmtAddr(r.addr)}</span>
                         <span className={`min-w-[5.5ch] text-right ${changed ? 'text-amber-200' : 'text-cyan-300'}`}>
                           {fmt(r.value, r.width, radix)}
                         </span>

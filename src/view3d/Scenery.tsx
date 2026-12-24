@@ -3,6 +3,7 @@ import { Environment, Lightformer } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   benchTexture,
+  dropShadowTexture,
   goldMat,
   makeBoardGeo,
   pcbTexture,
@@ -16,7 +17,7 @@ import { Cyl, PrintPlane } from './primitives.tsx';
  * mounted on. Purely decorative: nothing here takes pointer events. The board's top surface is at y = 0.
  */
 
-export const SCENE_BG = '#0c1119';
+export const SCENE_BG = '#0b0f17';
 
 const BOARD_T = 0.55;
 /** Bare-mask band (silkscreen, mounting holes) around the pad grid. */
@@ -36,13 +37,21 @@ export interface BoardRect {
 export function boardRect(b: { minX: number; maxX: number; minZ: number; maxZ: number }): BoardRect {
   const cx = (b.minX + b.maxX) / 2;
   const cz = (b.minZ + b.maxZ) / 2;
-  const w = Math.max(b.maxX - b.minX, 14);
-  const d = Math.max(b.maxZ - b.minZ, 11);
+  const w = Math.max(b.maxX - b.minX, 12);
+  const d = Math.max(b.maxZ - b.minZ, 9);
   return { x0: Math.floor(cx - w / 2), x1: Math.ceil(cx + w / 2), z0: Math.floor(cz - d / 2), z1: Math.ceil(cz + d / 2) };
 }
 
 /** Studio softboxes rendered once into a small cube map (no HDRI download) plus one shadow-casting key light. */
-export function StudioLights({ rect }: { rect: BoardRect }) {
+export function StudioLights({
+  rect,
+  resolution = 128,
+  shadows = true,
+}: {
+  rect: BoardRect;
+  resolution?: number;
+  shadows?: boolean;
+}) {
   const cx = (rect.x0 + rect.x1) / 2;
   const cz = (rect.z0 + rect.z1) / 2;
   const radius = Math.hypot(rect.x1 - rect.x0, rect.z1 - rect.z0) / 2 + 3;
@@ -68,7 +77,7 @@ export function StudioLights({ rect }: { rect: BoardRect }) {
 
   return (
     <>
-      <Environment resolution={128} frames={1} environmentIntensity={0.8}>
+      <Environment resolution={resolution} frames={1} environmentIntensity={0.85}>
         <color attach="background" args={['#3d4654']} />
         {/* long low panel behind the viewer so front-facing metal (tabs, legs, shields) has something to reflect */}
         <Lightformer intensity={0.9} position={[0, 1.5, 9]} rotation={[0, Math.PI, 0]} scale={[14, 3, 1]} />
@@ -82,7 +91,7 @@ export function StudioLights({ rect }: { rect: BoardRect }) {
         ref={lightRef}
         color="#fff0dc"
         intensity={2.1}
-        castShadow
+        castShadow={shadows}
         shadow-mapSize={[1536, 1536]}
         shadow-radius={3.5}
         shadow-bias={-0.0004}
@@ -125,7 +134,7 @@ export function Board({ rect }: { rect: BoardRect }) {
   const slab = useMemo(() => makeBoardGeo(w, BOARD_T, d), [w, d]);
   useEffect(() => () => slab.dispose(), [slab]);
   const slabMats = useMemo(
-    () => [stdMat('#0c4f32', { rough: 0.45, metal: 0.12 }), stdMat('#6d7a3e', { rough: 0.55, metal: 0.05 })],
+    () => [stdMat('#093d2e', { rough: 0.45, metal: 0.12 }), stdMat('#6d7a3e', { rough: 0.55, metal: 0.05 })],
     [],
   );
 
@@ -178,6 +187,10 @@ export function Board({ rect }: { rect: BoardRect }) {
     <group>
       <mesh position={[cx, BENCH_Y, cz]} rotation={[-HALF_PI, 0, 0]} material={benchMat} receiveShadow>
         <planeGeometry args={[benchSize, benchSize]} />
+      </mesh>
+      <mesh position={[cx + 0.5, BENCH_Y + 0.01, cz + 0.7]} rotation={[-HALF_PI, 0, 0]} raycast={() => null} renderOrder={1}>
+        <planeGeometry args={[w * 1.22, d * 1.22]} />
+        <meshBasicMaterial map={dropShadowTexture()} transparent opacity={0.75} depthWrite={false} />
       </mesh>
       <mesh position={[cx, -BOARD_T - 0.006, cz]} geometry={slab} material={slabMats} castShadow receiveShadow />
       <mesh position={[cx, -0.002, cz]} rotation={[-HALF_PI, 0, 0]} material={padMat} receiveShadow>

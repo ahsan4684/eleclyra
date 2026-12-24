@@ -6,7 +6,7 @@
 - **TypeScript (`tsc -b`):** ✅ Passed
 - **Vitest Unit & Registry Sweep:** 1419 / 1419 passed (✅ Passed)
 - **Playwright E2E Suite:** 17 / 17 passed (✅ Passed)
-- **Component Registry Coverage:** 88 / 88 core archetypes + 828 curated named parts across 178 categories verified
+- **Component Registry Coverage:** 88 / 88 core archetypes + 890 curated named parts across 178 categories verified
 
 ---
 
@@ -38,7 +38,7 @@
 | Wire Break Selection & Current Drop to `0A` | ✅ | Playwright `b)` (Select wire + `Delete`) |
 | UI Component Sweep (87 Parts via FlexSearch + Virtualized Palette) | ✅ | Playwright `c1)..c6)` (`0` console/render errors) |
 | Parametric Physics & 120+ Category FlexSearch (<10ms) + KiCad External Binder | ✅ | Vitest `parametric-models.test.ts` + Playwright `d2)` |
-| Mandatory Named Parts Search & Physics Audit (`esp32`, `hc-sr04`, `l298n`, `74hc595`, ...) | ✅ | Vitest `required-parts.test.ts` (828 curated named parts) + Playwright `d2)` |
+| Mandatory Named Parts Search & Physics Audit (`esp32`, `hc-sr04`, `l298n`, `74hc595`, ...) | ✅ | Vitest `required-parts.test.ts` (890 curated named parts) + Playwright `d2)` |
 | Protocol Sensors: real I2C / SPI / 1-Wire targets (BMP280/BME280, MPU6050, DS3231, AT24Cxx, PCF8574, BH1750, LM75, ADS1115, INA219, MCP4725, MAX6675/31855, MCP3008, DS18B20, DHT11/22) | ✅ | Vitest `protocol-devices.test.ts` (bit-banging bus master, CRC vectors, Bosch integer-algorithm round trips) |
 | Protocol Co-Simulation: RV32 firmware ↔ protocol targets through MNA (3 preset labs, live prop edits, NACK on missing part, DAC→ADC analog loopback) | ✅ | Vitest `protocol-cosim.test.ts` (UART output of real firmware is the assertion) |
 | Oscilloscope Live Wire Probe & Non-Flat Waveform Capture | ✅ | Playwright `d1)` (`Vpp > 0.8V`) |

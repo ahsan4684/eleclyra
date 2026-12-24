@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useReturnFocus } from './useReturnFocus';
 import {
   AlertCircle,
   Boxes,
@@ -57,6 +58,10 @@ export function CustomIcStudioModal() {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const importIcRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  /** Library id the form currently represents (edited or imported); null means a new chip. */
+  const loadedIdRef = useRef<string | null>(null);
+  /** Pins cut off by lowering the pin count, so typing a new count does not lose them. */
+  const trimmedPinsRef = useRef<DraftPinInput[]>([]);
 
   const open = useCircuitStore((s) => s.showCustomIcStudio);
   const editingCustomIcId = useCircuitStore((s) => s.editingCustomIcId);
@@ -90,6 +95,8 @@ export function CustomIcStudioModal() {
   const [nameTouched, setNameTouched] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string>('');
+
+  useReturnFocus(open);
 
   // Sync dialog open/close state cleanly with native modal showModal()
   useEffect(() => {
@@ -131,6 +138,8 @@ export function CustomIcStudioModal() {
     setNameTouched(false);
     setSubmitAttempted(false);
     setStatusMessage('');
+    loadedIdRef.current = null;
+    trimmedPinsRef.current = [];
 
     if (editingCustomIcId === '__package_selection__' && selectedCompIds.length > 0) {
       const pkg = packageSelectionIntoSubcircuit(
@@ -163,6 +172,7 @@ export function CustomIcStudioModal() {
         customIcLibrary.find((ic) => ic.id === editingCustomIcId) ??
         document.customIcs?.[editingCustomIcId];
       if (existing) {
+        loadedIdRef.current = existing.id;
         setName(existing.name);
         setShortName(existing.shortName);
         setDescription(existing.description);
@@ -253,10 +263,7 @@ export function CustomIcStudioModal() {
   const nameInvalid = (nameTouched || submitAttempted) && name.trim().length < 2;
 
   const buildDefinition = (): CustomIcDefinition => {
-    const icId =
-      editingCustomIcId && editingCustomIcId !== '__package_selection__'
-        ? editingCustomIcId
-        : `ic_${cleanShortName.toLowerCase()}_${Date.now().toString(36)}`;
+    const icId = loadedIdRef.current ?? `ic_${cleanShortName.toLowerCase()}_${Date.now().toString(36)}`;
 
     const def: CustomIcDefinition = {
       schema: 'eleclyra.ic.v1',
@@ -292,7 +299,7 @@ export function CustomIcStudioModal() {
       def.subcircuit = {
         components: subcircuitDraft.components,
         wires: subcircuitDraft.wires,
-        portBindings: subcircuitBindings,
+        portBindings: subcircuitBindings.filter((b) => layout.pins.some((p) => p.id === b.externalPinId)),
       };
     }
 
@@ -312,6 +319,7 @@ export function CustomIcStudioModal() {
 
     const ic = buildDefinition();
     registerCustomIc(ic);
+    loadedIdRef.current = ic.id;
 
     if (
       placeOnCanvas &&
@@ -349,11 +357,20 @@ export function CustomIcStudioModal() {
 
   const handleImportIcJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || file.size > LIMITS.maxFileBytes) return;
+    if (!file) return;
+    if (file.size > LIMITS.maxFileBytes) {
+      setStatusMessage(`${file.name} is too large to import.`);
+      e.target.value = '';
+      return;
+    }
     try {
       const txt = await file.text();
-      const ic = parseCustomIcFile(txt);
-      registerCustomIc(ic);
+      // import through the store so an unknown script is asked about first; show what was stored
+      const id = useCircuitStore.getState().importCustomIc(parseCustomIcFile(txt));
+      const ic = useCircuitStore.getState().customIcLibrary.find((i) => i.id === id);
+      if (!ic) return;
+      loadedIdRef.current = ic.id;
+      trimmedPinsRef.current = [];
       setName(ic.name);
       setShortName(ic.shortName);
       setDescription(ic.description);
@@ -368,7 +385,10 @@ export function CustomIcStudioModal() {
           side: p.side,
         })),
       );
-      if (ic.script) setScriptSource(ic.script.source);
+      if (ic.script) {
+        setScriptSource(ic.script.source);
+        setDistanceParam(Number(ic.script.defaultParams?.distanceCm ?? 25));
+      }
       if (ic.verilog) setVerilogSource(ic.verilog.source);
       if (ic.spice) setSpiceSource(ic.spice.source);
       if (ic.subcircuit) {
@@ -391,8 +411,12 @@ export function CustomIcStudioModal() {
     const count = Math.max(1, Math.min(32, targetCount));
     setPins((prev) => {
       if (prev.length === count) return prev;
-      if (prev.length > count) return prev.slice(0, count);
-      const next = [...prev];
+      if (prev.length > count) {
+        trimmedPinsRef.current = [...prev.slice(count), ...trimmedPinsRef.current];
+        return prev.slice(0, count);
+      }
+      const next = [...prev, ...trimmedPinsRef.current.slice(0, count - prev.length)];
+      trimmedPinsRef.current = trimmedPinsRef.current.slice(next.length - prev.length);
       while (next.length < count) {
         const i = next.length;
         next.push({
@@ -409,7 +433,7 @@ export function CustomIcStudioModal() {
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby="custom-ic-studio-title"
+      aria-labelledby="custom-ic-studio-title" aria-modal="true"
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={() => {
         if (dialogRef.current) dialogRef.current.returnValue = '';
@@ -478,6 +502,7 @@ export function CustomIcStudioModal() {
           handleSave(true);
         }}
         noValidate
+        onChange={() => setStatusMessage('')}
         className="flex max-h-[82vh] flex-col"
       >
         <div className="scroller grid flex-1 grid-cols-1 gap-4 overflow-y-auto p-5 lg:grid-cols-12">
@@ -545,7 +570,10 @@ export function CustomIcStudioModal() {
                     min={1}
                     max={32}
                     value={pins.length}
-                    onChange={(e) => applyPinCount(Number(e.target.value) || 2)}
+                    onChange={(e) => {
+                      // an emptied box is someone mid-typing, not a request for two pins
+                      if (e.target.value) applyPinCount(Number(e.target.value));
+                    }}
                     className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-cyan-200 tabular-nums outline-none focus:border-cyan-400"
                   />
                 </div>
@@ -638,7 +666,7 @@ export function CustomIcStudioModal() {
                             maxLength={10}
                             onChange={(e) =>
                               setPins((prev) =>
-                                prev.map((item, k) => (k === idx ? { ...item, label: e.target.value, id: undefined } : item)),
+                                prev.map((item, k) => (k === idx ? { ...item, label: e.target.value, id: brainMode === 'subcircuit' ? item.id : undefined } : item)),
                               )
                             }
                             className="w-16 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] text-slate-100"
@@ -782,6 +810,7 @@ export function CustomIcStudioModal() {
                           { label: 'GND', domain: 'power', direction: 'bidir', side: 'right' },
                         ]);
                         setScriptSource(HC_SR04_SCRIPT_TEMPLATE);
+                        setStatusMessage('');
                       }}
                       className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[10px] text-emerald-300 hover:border-emerald-400"
                     >
@@ -798,6 +827,7 @@ export function CustomIcStudioModal() {
                           { label: 'GND', domain: 'power', direction: 'bidir', side: 'right' },
                         ]);
                         setScriptSource(DHT22_SCRIPT_TEMPLATE);
+                        setStatusMessage('');
                       }}
                       className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[10px] text-emerald-300 hover:border-emerald-400"
                     >
@@ -859,7 +889,9 @@ export function CustomIcStudioModal() {
                     <div className="max-h-40 space-y-1 overflow-y-auto rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[10px]">
                       {subcircuitBindings.map((b, idx) => (
                         <div key={idx} className="flex justify-between text-slate-300">
-                          <span className="text-cyan-300">PIN {pins[idx]?.label ?? b.externalPinId}</span>
+                          <span className="text-cyan-300">
+                            PIN {pins.find((p) => p.id === b.externalPinId)?.label ?? `${b.externalPinId} (removed)`}
+                          </span>
                           <span className="text-slate-500">
                             ↔ {b.internalCompId}.{b.internalPinId}
                           </span>
@@ -957,9 +989,18 @@ export function CustomIcStudioModal() {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setSpiceSource(`.model Q2N2222 NPN(BF=220)\nQ1 C B E Q2N2222\n.ends`)
-                      }
+                      onClick={() => {
+                        setSpiceSource(`.model Q2N2222 NPN(BF=220)\nQ1 C B E Q2N2222\n.ends`);
+                        setPins(
+                          ['C', 'B', 'E'].map((label, i) => ({
+                            label,
+                            domain: 'analog',
+                            direction: 'bidir',
+                            side: i < 2 ? 'left' : 'right',
+                          })),
+                        );
+                        setStatusMessage('');
+                      }}
                       className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[10px] text-slate-300 hover:text-amber-200"
                     >
                       .model NPN Ex

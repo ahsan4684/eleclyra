@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Check, ClipboardCopy, Loader2, Send, Sparkles, X } from 'lucide-react';
 import { buildSystemPrompt, buildUserMessage } from '../ai/aiContext.ts';
-import { buildDocumentFromSpec, documentToSpec, parseAiReply, type AiCodeEdit, type AiReply } from '../ai/aiSpec.ts';
+import { buildDocumentFromSpec, documentToSpec, mcuProgram, parseAiReply, validateAiCode, type AiCodeEdit, type AiReply } from '../ai/aiSpec.ts';
 import { askClaude, DEFAULT_AI_MODEL } from '../ai/anthropicClient.ts';
 import { saveFile } from '../files/fileLibrary.ts';
 import { isMcuComponentType } from '../engine/mcu/registry.ts';
@@ -50,6 +50,7 @@ export function AiAssistantPanel({ onApplied }: { onApplied?: () => void }) {
   const activeCodeTargetId = useCircuitStore((s) => s.activeCodeTargetId);
   const importDocument = useCircuitStore((s) => s.importDocument);
   const flashMcuCode = useCircuitStore((s) => s.flashMcuCode);
+  const updateComponentProp = useCircuitStore((s) => s.updateComponentProp);
   const compileFpgaCode = useCircuitStore((s) => s.compileFpgaCode);
 
   const [prompt, setPrompt] = useState('');
@@ -95,6 +96,20 @@ export function AiAssistantPanel({ onApplied }: { onApplied?: () => void }) {
     setError(null);
     setApplied(null);
     setReply(parsed.reply);
+  };
+
+  // Clearing the field or unticking "remember" removes the stored key at once, not at the next request
+  const changeKey = (value: string) => {
+    setApiKey(value);
+    if (value.trim()) return;
+    writeStore('local', KEY_STORE, null);
+    writeStore('session', KEY_STORE, null);
+  };
+  const changeRemember = (on: boolean) => {
+    setRemember(on);
+    if (on) return;
+    writeStore('local', KEY_STORE, null);
+    writeStore('session', KEY_STORE, apiKey.trim() || null);
   };
 
   const persistSettings = () => {
@@ -152,8 +167,12 @@ export function AiAssistantPanel({ onApplied }: { onApplied?: () => void }) {
       if (!comp) continue;
       if (e.source.length > LIMITS.maxSourceChars) continue;
       if (comp.type === 'fpga') compileFpgaCode(comp.id, e.source);
-      else if (isMcuComponentType(comp.type)) flashMcuCode(comp.id, e.source, e.language === 'asm' ? 'asm' : 'c');
-      else continue;
+      else if (isMcuComponentType(comp.type)) {
+        const program = mcuProgram(comp, e);
+        if ('errors' in program) continue;
+        if (e.language === 'python') updateComponentProp(comp.id, 'python', e.source);
+        flashMcuCode(comp.id, program.code, program.mode);
+      } else continue;
       done.push(comp.label);
     }
     return done;
@@ -182,6 +201,15 @@ export function AiAssistantPanel({ onApplied }: { onApplied?: () => void }) {
       onApplied?.();
       const warn = built.warnings.length > 0 ? ` Notes: ${built.warnings.slice(0, 4).join(' ')}` : '';
       setApplied({ kind: 'ok', text: `Circuit built: ${built.document.components.length} parts, ${built.document.wires.length} wire segments.${backup}${warn}` });
+      return;
+    }
+    // check every file before loading any, so a mistake never replaces working code
+    const problems = (reply.code ?? []).flatMap((e) => {
+      const comp = document.components.find((c) => c.id === e.target);
+      return comp ? validateAiCode(comp, e) : [];
+    });
+    if (problems.length > 0) {
+      setApplied({ kind: 'error', text: `Not applied. ${problems.join(' ')}` });
       return;
     }
     const names = applyCode(reply.code ?? []);
@@ -273,14 +301,14 @@ export function AiAssistantPanel({ onApplied }: { onApplied?: () => void }) {
                   type="password"
                   autoComplete="off"
                   value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
+                  onChange={(e) => changeKey(e.target.value)}
                   aria-label="Claude API key"
                   placeholder="sk-ant-..."
                   className={inputCls}
                 />
                 <input value={model} onChange={(e) => setModel(e.target.value)} aria-label="Model" className={inputCls} />
                 <label className="flex items-center gap-1.5 text-slate-400">
-                  <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                  <input type="checkbox" checked={remember} onChange={(e) => changeRemember(e.target.checked)} />
                   Remember the key on this computer (otherwise it is forgotten when you close the tab)
                 </label>
                 <p className="text-[10px] leading-snug text-amber-300/90">
