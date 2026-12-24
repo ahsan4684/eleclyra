@@ -123,8 +123,10 @@ export function spiceNetlist(doc: CircuitDocument): SpiceExport {
         const period = 1 / f;
         let spec = `SIN(${off} ${a} ${f})`;
         if (wave === 'square' || wave === 'pulse') {
-          const high = period * num('duty', 0.5, 0.001, 0.999);
-          spec = `PULSE(${off - a} ${off + a} 0 ${period / 1000} ${period / 1000} ${high} ${period})`;
+          // as simulated: a square swings offset±amplitude at 50 %, a pulse goes from offset to offset+amplitude
+          const low = wave === 'pulse' ? off : off - a;
+          const high = period * (wave === 'pulse' ? num('duty', 0.5, 0.001, 0.999) : 0.5);
+          spec = `PULSE(${low} ${off + a} 0 ${period / 1000} ${period / 1000} ${high} ${period})`;
         } else if (wave === 'triangle') {
           spec = `PULSE(${off - a} ${off + a} 0 ${period / 2} ${period / 2} ${period / 1000} ${period})`;
         } else if (wave === 'sawtooth') {
@@ -273,7 +275,7 @@ export function spiceNetlist(doc: CircuitDocument): SpiceExport {
         const vp = Math.min(-0.1, num('vp', -2.5));
         const beta = num('idss', 0.01, 1e-6) / (vp * vp);
         const model = token(`JN_${vp}_${beta}`);
-        models.set(model, `.model ${model} NJF(Vto=${vp} Beta=${beta.toExponential(3)})`);
+        models.set(model, `.model ${model} NJF(Vto=${vp} Beta=${beta.toExponential(9)})`);
         lines.push(`${name('J', comp)} ${node('d')} ${node('g')} ${node('s')} ${model}`);
         break;
       }

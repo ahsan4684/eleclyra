@@ -1,4 +1,5 @@
 /** SVG drawing of boards, copper, solder and parts (all coordinates in bench units). */
+import type { ComponentTelemetry } from '../engine/types.ts';
 import { memo, type ReactNode } from 'react';
 import { BUILTIN_DEVICE_DEFS } from '../engine/builtinDevices.ts';
 import type { PropValue } from '../engine/types.ts';
@@ -901,6 +902,41 @@ function moduleArt(c: Ctx): ReactNode | null {
     return base(METAL, <Print c={c} text="16.000" size={120} fill="#334155" />, r * 0.7);
   }
   if (!name) return null;
+  const gas = /^mq\d/.test(id);
+  const probe = id === 'water_tds' || id === 'water_turbidity';
+  if (gas || probe || id === 'water_flow') {
+    const value = gas ? `${num(props.levelPct, 0)}%` : id === 'water_tds' ? `${num(props.ppm, 0)} ppm` : id === 'water_turbidity' ? `${num(props.ntu, 0)} NTU` : `${num(props.flowLpm, 0)} L/min`;
+    const y = cy - h * 0.14;
+    const s = r * 0.62;
+    return base(
+      gas ? '#1d4ed8' : probe ? '#0f766e' : '#18181b',
+      <g data-art={gas ? 'gas' : id}>
+        {gas ? (
+          // the sintered mesh can of an MQ sensor
+          <>
+            <circle cx={cx} cy={y} r={s} fill={METAL} stroke="#64748b" strokeWidth={16} />
+            <circle cx={cx} cy={y} r={s * 0.68} fill="#a16207" />
+            <path d={[-0.3, 0, 0.3].map((k) => `M${cx - s * 0.55} ${y + s * k}h${s * 1.1}M${cx + s * k} ${y - s * 0.55}v${s * 1.1}`).join('')} stroke="#e7e5e4" strokeWidth={10} />
+          </>
+        ) : probe ? (
+          // two electrodes (TDS) or the facing windows of an optical fork (turbidity)
+          <>
+            <rect x={cx - s * 0.75} y={y - s} width={s * 0.45} height={s * 1.9} rx={id === 'water_tds' ? s * 0.22 : 12} fill={id === 'water_tds' ? METAL : '#e2e8f0'} />
+            <rect x={cx + s * 0.3} y={y - s} width={s * 0.45} height={s * 1.9} rx={id === 'water_tds' ? s * 0.22 : 12} fill={id === 'water_tds' ? METAL : '#e2e8f0'} />
+          </>
+        ) : (
+          // inline turbine: pipe stubs, round housing and rotor
+          <>
+            <rect x={b.x0} y={y - s * 0.45} width={w} height={s * 0.9} fill="#3f3f46" />
+            <circle cx={cx} cy={y} r={s} fill="#27272a" stroke="#71717a" strokeWidth={20} />
+            <path d={`M${cx - s * 0.7} ${y}h${s * 1.4}M${cx} ${y - s * 0.7}v${s * 1.4}`} stroke="#d4d4d8" strokeWidth={36} strokeLinecap="round" />
+          </>
+        )}
+        <Print c={c} text={gas ? partMarking(type, props) : value} y={cy + h * 0.24} size={95} fill="#f8fafc" />
+        {gas && <Print c={c} text={value} y={cy + h * 0.4} size={85} fill="#fde047" />}
+      </g>,
+    );
+  }
   const board = /esp32|esp8266|esp-01|nano|leonardo|mega|pill|nucleo|teensy|launchpad|evb|devkit/i.test(name);
   if (board) {
     const s = Math.min(w, h) * 0.42;
@@ -1144,13 +1180,139 @@ function Joint({ x, y, rad, smd, state }: { x: number; y: number; rad: number; s
   );
 }
 
-export function PartArt({
+/** What the running simulation shows on a part: shaft, servo horn, relay contact, screen. Drawn over the body. */
+function LiveArt({ type, tel, cx, cy, w, h, running, flow = 0 }: { type: string; tel: ComponentTelemetry; cx: number; cy: number; w: number; h: number; running: boolean; flow?: number }) {
+  const r = Math.max(150, Math.min(w, h) * 0.36);
+  const d = tel.display;
+  const lines = d?.kind === 'charlcd' ? (d.on ? d.lines : null) : d ? null : tel.lcdLines;
+  const screen = (sw: number, sh: number, fill: string, children: ReactNode) => (
+    <g data-live="screen" pointerEvents="none">
+      <rect x={cx - sw / 2} y={cy - sh / 2} width={sw} height={sh} rx={20} fill={fill} stroke="#000" strokeWidth={12} />
+      {children}
+    </g>
+  );
+  if (lines && (lines[0] || lines[1])) {
+    const sw = Math.max(900, w * 0.85);
+    const fs = sw / 10.5;
+    return screen(sw, fs * 2.7, '#1d4ed8', lines.map((t, i) => (
+      <text key={i} x={cx - sw * 0.46} y={cy + (i - 0.5) * fs * 1.15} fontSize={fs} fontFamily="ui-monospace, Consolas, monospace" fill="#f8fafc" dominantBaseline="middle" xmlSpace="preserve" textLength={t ? (sw * 0.92 * Math.min(16, t.length)) / 16 : undefined} lengthAdjust="spacingAndGlyphs">
+        {t.slice(0, 16)}
+      </text>
+    )));
+  }
+  if (d?.kind === 'oled') {
+    const sw = Math.max(1000, w * 0.85);
+    const px = sw / 128;
+    let path = '';
+    if (d.on) {
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 128; x++) {
+          const on = (col: number) => ((d.pixels[(y >> 3) * 128 + col]! >> (y & 7)) & 1) === 1;
+          if (!on(x)) continue;
+          const from = x;
+          while (x + 1 < 128 && on(x + 1)) x++;
+          path += `M${cx - sw / 2 + from * px} ${cy - 32 * px + y * px}h${(x - from + 1) * px}v${px}h${-(x - from + 1) * px}z`;
+        }
+      }
+    }
+    return screen(sw, 64 * px, '#020617', <path d={path} fill="#e2f3ff" />);
+  }
+  if (d?.kind === 'matrix') {
+    const s = Math.max(500, Math.min(w, h) * 0.9);
+    return screen(s, s, '#18181b', d.rows.slice(0, 8).flatMap((bits, row) =>
+      Array.from({ length: 8 }, (_, col) => (
+        <circle key={`${row}.${col}`} cx={cx - s / 2 + ((col + 0.5) * s) / 8} cy={cy - s / 2 + ((row + 0.5) * s) / 8} r={s / 22} fill={(bits >> (7 - col)) & 1 ? '#ff3b30' : '#4c1d1d'} />
+      )),
+    ));
+  }
+  if (d?.kind === 'seg4') {
+    const sw = Math.max(800, w * 0.85);
+    const u = sw / 24;
+    // segments a..g as [x, y, w, h] inside a 4 x 8 unit digit cell
+    const SEGS = [[0.5, 0, 3, 0.7], [3.3, 0.5, 0.7, 3.2], [3.3, 4.3, 0.7, 3.2], [0.5, 7.3, 3, 0.7], [0, 4.3, 0.7, 3.2], [0, 0.5, 0.7, 3.2], [0.5, 3.65, 3, 0.7]] as const;
+    return screen(sw, u * 10, '#140808', d.digits.slice(0, 4).flatMap((bits, i) =>
+      SEGS.map(([x, y, a, b], s) => (
+        <rect key={`${i}.${s}`} x={cx - sw / 2 + u * (1.5 + i * 5.5 + x)} y={cy - u * 4 + u * y} width={u * a} height={u * b} fill={d.on && bits & (1 << s) ? '#ff3b30' : '#3a1414'} />
+      )),
+    ));
+  }
+  if (flow > 0 && running) {
+    // turbine of the inline flow meter: faster with more litres per minute
+    const y = cy - h * 0.14;
+    const s = (Math.min(w, h) / 2) * 0.55;
+    return (
+      <g data-live="flow" pointerEvents="none">
+        <g>
+          <path d={`M${cx - s} ${y}h${2 * s}M${cx} ${y - s}v${2 * s}`} stroke="#38bdf8" strokeWidth={44} strokeLinecap="round" />
+          <animateTransform key={flow} attributeName="transform" type="rotate" from={`0 ${cx} ${y}`} to={`360 ${cx} ${y}`} dur={`${Math.max(0.3, 6 / flow).toFixed(2)}s`} repeatCount="indefinite" />
+        </g>
+      </g>
+    );
+  }
+  if (tel.motorRpm !== undefined && type === 'servo_motor') {
+    // the solver reports a servo's horn angle (0..180 degrees) in this field
+    return (
+      <g data-live="servo" pointerEvents="none" transform={`rotate(${tel.motorRpm - 90} ${cx} ${cy})`}>
+        <path d={`M${cx} ${cy}v${-r * 1.7}`} stroke="#f8fafc" strokeWidth={r * 0.35} strokeLinecap="round" />
+        <circle cx={cx} cy={cy} r={r * 0.3} fill="#c7ccd4" stroke="#334155" strokeWidth={14} />
+      </g>
+    );
+  }
+  if (tel.motorRpm !== undefined) {
+    const turns = Math.min(Math.abs(tel.motorRpm) * 0.001, 2.5); // turns per second, slow enough to see
+    // coarse steps, so that rpm jitter does not restart the animation
+    const dur = turns > 0.05 ? (1 / (Math.round(turns * 4) / 4 || 0.1)).toFixed(2) : null;
+    return (
+      <g data-live="motor" pointerEvents="none">
+        <circle cx={cx} cy={cy} r={r} fill="#0f172a" opacity={0.55} />
+        <g>
+          {[0, 120, 240].map((a) => (
+            <path key={a} transform={`rotate(${a} ${cx} ${cy})`} d={`M${cx} ${cy}q${r * 0.55} ${-r * 0.35} 0 ${-r * 0.92}q${-r * 0.3} ${r * 0.4} 0 ${r * 0.92}`} fill="#f97316" />
+          ))}
+          {running && dur && <animateTransform key={`${dur}${Math.sign(tel.motorRpm)}`} attributeName="transform" type="rotate" from={`0 ${cx} ${cy}`} to={`${360 * Math.sign(tel.motorRpm)} ${cx} ${cy}`} dur={`${dur}s`} repeatCount="indefinite" />}
+        </g>
+        <circle cx={cx} cy={cy} r={r * 0.18} fill="#e2e8f0" />
+      </g>
+    );
+  }
+  if (tel.relayClosed !== undefined) {
+    return <circle data-live="relay" cx={cx} cy={cy + h * 0.28} r={70} fill={tel.relayClosed ? '#4ade80' : '#1e293b'} stroke="#f8fafc" strokeWidth={14} pointerEvents="none" />;
+  }
+  return null;
+}
+
+/** The fields of the telemetry that `LiveArt` draws: each snapshot brings new objects with mostly the same values. */
+function sameLive(a?: ComponentTelemetry, b?: ComponentTelemetry): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.motorRpm === b.motorRpm &&
+    a.relayClosed === b.relayClosed &&
+    JSON.stringify(a.display) === JSON.stringify(b.display) &&
+    JSON.stringify(a.lcdLines) === JSON.stringify(b.lcdLines)
+  );
+}
+
+export const PartArt = memo(PartArtImpl, (a, b) =>
+  a.doc === b.doc &&
+  a.joints === b.joints &&
+  a.part === b.part &&
+  a.selected === b.selected &&
+  a.glow === b.glow &&
+  a.burned === b.burned &&
+  a.running === b.running &&
+  sameLive(a.tel, b.tel),
+);
+
+function PartArtImpl({
   doc,
   joints,
   part,
   selected,
   glow = 0,
   burned = false,
+  tel,
+  running = false,
 }: {
   doc: BenchDoc;
   joints: Map<string, 'good' | 'cold'>;
@@ -1158,6 +1320,8 @@ export function PartArt({
   selected: boolean;
   glow?: number;
   burned?: boolean;
+  tel?: ComponentTelemetry;
+  running?: boolean;
 }) {
   const fp = parseFootprint(part.footprintId);
   if (!fp) return null;
@@ -1187,6 +1351,34 @@ export function PartArt({
           </g>
         );
       })}
+      {/* the selected part names its legs by number, printed just outside each pad */}
+      {selected &&
+        pads.length > 1 &&
+        pads.length <= 48 &&
+        pads.map((r, i) => {
+          const x = (r.x0 + r.x1) / 2;
+          const y = (r.y0 + r.y1) / 2;
+          const sideways = Math.abs(x - cx) * bh > Math.abs(y - cy) * bw;
+          return (
+            <text
+              key={i}
+              x={sideways ? x + Math.sign(x - cx) * 130 : x}
+              y={sideways ? y : y + (y < cy ? -130 : 130)}
+              fontSize={90}
+              fontWeight={700}
+              textAnchor="middle"
+              dominantBaseline="middle"
+              fill="#fde047"
+              stroke="#000"
+              strokeWidth={20}
+              paintOrder="stroke"
+              pointerEvents="none"
+            >
+              {i + 1}
+            </text>
+          );
+        })}
+      {tel && !burned && <LiveArt type={part.type} tel={tel} cx={cx} cy={cy} w={bw} h={bh} running={running} flow={part.props.deviceId === 'water_flow' ? num(part.props.flowLpm, 0) : 0} />}
       {lit && (
         <circle cx={cx} cy={cy} r={300 + 400 * Math.min(1, glow)} fill={`url(#bench-halo-${color}) ${LED_COLORS[color]}`} opacity={Math.min(0.85, 0.3 + glow * 0.6)} pointerEvents="none" />
       )}

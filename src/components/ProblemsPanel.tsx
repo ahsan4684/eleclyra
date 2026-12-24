@@ -88,8 +88,13 @@ export function ProblemsButton() {
 
   useEffect(() => {
     if (!anchor) return;
+    // Move focus into the panel when it opens
+    document.querySelector<HTMLElement>('[data-testid="problems-panel"] button')?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAnchor(null);
+      if (e.key !== 'Escape') return;
+      setAnchor(null);
+      // Return focus to the toolbar button that opened the panel
+      buttonRef.current?.focus();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

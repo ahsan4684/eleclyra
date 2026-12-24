@@ -229,11 +229,11 @@ export function OscilloscopePanel({ embedded = false }: OscilloscopePanelProps) 
     <section
       className={
         embedded
-          ? 'flex h-full min-h-0 flex-1 flex-col overflow-hidden'
-          : 'glass-panel z-10 flex h-56 shrink-0 flex-col overflow-hidden rounded-xl border border-cyan-500/25 shadow-[0_8px_32px_rgba(0,0,0,0.6)]'
+          ? '@container flex h-full min-h-0 flex-1 flex-col overflow-hidden'
+          : '@container glass-panel z-10 flex h-56 shrink-0 flex-col overflow-hidden rounded-xl border border-cyan-500/25 shadow-[0_8px_32px_rgba(0,0,0,0.6)]'
       }
     >
-      <div className="scroller flex shrink-0 items-center gap-2 overflow-x-auto border-b border-slate-800/80 px-2 py-1 text-[11px] whitespace-nowrap text-slate-400">
+      <div className="scroller flex shrink-0 items-center gap-2 overflow-x-auto border-b border-slate-800/80 px-2 py-1 text-[11px] whitespace-nowrap text-slate-400 [scrollbar-width:thin] @min-[36rem]:flex-wrap">
         {!embedded && (
           <span className="flex items-center gap-1.5 font-bold tracking-wider text-cyan-300 uppercase">
             <Activity className="h-3.5 w-3.5" /> Oscilloscope
@@ -483,7 +483,7 @@ export function OscilloscopePanel({ embedded = false }: OscilloscopePanelProps) 
                       <button type="button" aria-label={`${probe.id} move down`} className={button(false)} onClick={() => updateProbe(idx, { offset: probe.offset - probe.vDiv / 2 })}>▼</button>
                     </div>
                     {st && (
-                      <dl className="mt-1 grid grid-cols-2 gap-x-2 font-mono text-[10px] tabular-nums">
+                      <dl className="mt-1 grid grid-cols-2 gap-x-2 whitespace-nowrap font-mono text-[10px] tabular-nums">
                         {(
                           [
                             ['Vpp', formatVolts(st.vpp)],

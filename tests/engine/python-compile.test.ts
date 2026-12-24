@@ -113,7 +113,7 @@ print(time.ticks_diff(time.ticks_ms(), start) >= 8)
     expect(err('def f():\n    n += 1\nn = 0\nf()')).toMatch(/^2: /);
     expect(err('from machine import Pin\np = Pin(99, Pin.OUT)')).toMatch(/^2: .*GPIO 99/);
     expect(err('from machine import Pin, PWM\np = PWM(Pin(2))\np.freq(50)', 'esp32')).toMatch(/^3: .*frequency/);
-    expect(err('a = [x for x in range(3)]')).toMatch(/^1: List comprehensions/);
+    expect(err('a = [x for x in range(3) for y in range(2)]')).toMatch(/^1: Only one for/);
     expect(err('sleep(1)')).toMatch(/^1: NameError/);
     expect(err('x = 3000000000')).toMatch(/^1: .*32 bits/);
     expect(err('if True:\n  a = 1\n    b = 2')).toMatch(/^3: /);

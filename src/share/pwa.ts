@@ -40,14 +40,6 @@ export function setupPwa(enabled: boolean = import.meta.env.PROD): void {
     notify();
   });
   const base = import.meta.env.BASE_URL;
-  const add = (rel: string, href: string) => {
-    const link = window.document.createElement('link');
-    link.rel = rel;
-    link.href = base + href;
-    window.document.head.appendChild(link);
-  };
-  add('manifest', 'manifest.webmanifest');
-  add('apple-touch-icon', 'apple-touch-icon.png');
   if (!('serviceWorker' in navigator)) return;
   const register = () => {
     navigator.serviceWorker.register(`${base}sw.js`, { updateViaCache: 'none' }).catch(() => {

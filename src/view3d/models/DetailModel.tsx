@@ -206,9 +206,15 @@ function NeoPixel({ comp, def }: PartProps) {
   const die = useRef<THREE.MeshStandardMaterial>(null);
   const pool = useRef<THREE.Mesh>(null);
   useFrame(() => {
-    const on = pinVoltage(comp.id, 'vdd') - pinVoltage(comp.id, 'gnd') > 3;
-    if (die.current) die.current.emissiveIntensity = on ? 2.6 : 0.05;
+    // a sketch driving the strip sets the colour; without one the LED shows its own colour when powered
+    const sent = useCircuitStore.getState().componentTelemetry[comp.id]?.rgb;
+    const on = pinVoltage(comp.id, 'vdd') - pinVoltage(comp.id, 'gnd') > 3 && sent !== '#000000';
+    if (die.current) {
+      die.current.emissive.set(sent ?? color);
+      die.current.emissiveIntensity = on ? 2.6 : 0.05;
+    }
     if (pool.current) {
+      (pool.current.material as THREE.MeshBasicMaterial).color.set(sent ?? color);
       pool.current.visible = on;
       (pool.current.material as THREE.MeshBasicMaterial).opacity = on ? 0.5 : 0;
     }
@@ -498,6 +504,101 @@ function Topping({ id, comp, def }: PartProps & { id: DetailId }) {
           <Text text={def.shortName} w={1.6} h={0.4} at={[0, TOP + 0.005, hz - 0.25]} />
         </>
       );
+    case 'tds_probe':
+      return (
+        <>
+          <Box size={[1.1, 0.7, 0.8]} position={[0, TOP + 0.35, -hz + 0.5]} color="#f1f5f9" rough={0.5} radius={0.06} />
+          <Cyl r={0.14} h={1.4} position={[0, TOP + 0.35, -hz - 0.6]} rotation={[HALF_PI, 0, 0]} color={BLACK} rough={0.7} seg={10} />
+          <Cyl r={0.6} h={2.8} position={[0, TOP + 0.35, -hz - 2.7]} rotation={[HALF_PI, 0, 0]} color="#1b1d23" rough={0.4} />
+          {[-0.22, 0.22].map((x) => (
+            <Cyl key={x} r={0.11} h={1} position={[x, TOP + 0.35, -hz - 4.5]} rotation={[HALF_PI, 0, 0]} color={STEEL} metal={1} rough={0.25} seg={10} />
+          ))}
+          <SmdChip position={[0, TOP, 0.4]} />
+          <Text text="TDS" w={1.4} h={0.45} at={[0, TOP + 0.005, hz - 0.3]} />
+        </>
+      );
+    case 'turbidity':
+      return (
+        <>
+          <Cyl r={1.1} h={1.6} position={[0, TOP + 0.8, -hz - 1.8]} color="#e2e8f0" rough={0.35} coat={0.6} />
+          {[-0.65, 0.65].map((x) => (
+            <Box key={x} size={[0.55, 1.4, 1]} position={[x, TOP + 2.3, -hz - 1.8]} color="#cbd5e1" rough={0.15} radius={0.12} />
+          ))}
+          <Box size={[0.3, 0.15, 1.6]} position={[0, TOP + 0.1, -hz - 0.3]} color={BLACK} rough={0.7} radius={0.04} />
+          <SmdChip position={[0, TOP, 0.3]} />
+          <Text text="SEN0189" w={2} h={0.4} at={[0, TOP + 0.005, hz - 0.3]} />
+        </>
+      );
+    case 'flow':
+      return (
+        <>
+          <Cyl r={0.75} h={6.4} position={[0, TOP + 1.1, 0]} rotation={[0, 0, HALF_PI]} color="#1b1d23" rough={0.5} />
+          {[-2.8, 2.8].map((x) => (
+            <Cyl key={x} r={0.92} h={0.9} position={[x, TOP + 1.1, 0]} rotation={[0, 0, HALF_PI]} color="#26282e" rough={0.55} seg={12} />
+          ))}
+          <Cyl r={1.4} h={1.9} position={[0, TOP + 1.1, 0]} color="#1b1d23" rough={0.45} coat={0.4} />
+          <Box size={[1.3, 0.25, 1.3]} position={[0, TOP + 2.17, 0]} color="#26282e" rough={0.5} radius={0.06} />
+          <Text text="YF-S201  >>>" w={2.4} h={0.4} at={[0, TOP + 2.31, 0]} />
+        </>
+      );
+    case 'uv':
+      return (
+        <>
+          <Box size={[1.3, 0.3, 1.1]} position={[0, TOP + 0.15, -0.3]} color="#d8d2c4" rough={0.4} radius={0.05} />
+          <Box size={[0.8, 0.08, 0.7]} position={[0, TOP + 0.34, -0.3]} color="#6d28d9" rough={0.05} metal={0.3} radius={0.02} />
+          <Smd position={[-1.4, TOP, -0.3]} />
+          <Smd position={[1.4, TOP, -0.3]} color="#9a7b54" />
+          <Text text="GUVA-S12SD" w={2.4} h={0.45} at={[0, TOP + 0.005, hz - 0.35]} />
+        </>
+      );
+    case 'tilt':
+      return (
+        <>
+          <Cyl r={0.45} h={1.8} position={[0, TOP + 0.55, -hz + 0.6]} rotation={[HALF_PI, 0, 0]} color={GOLD} metal={1} rough={0.3} />
+          <SmdChip position={[-0.6, TOP, 0.8]} />
+          <Trimmer position={[1.3, TOP, 0.6]} />
+        </>
+      );
+    case 'mic':
+      return (
+        <>
+          <Cyl r={0.95} h={1.1} position={[0, TOP + 0.55, -hz + 1.1]} color={STEEL} metal={1} rough={0.35} />
+          <Cyl r={0.75} h={0.06} position={[0, TOP + 1.13, -hz + 1.1]} color="#0c0d10" rough={0.95} cast={false} />
+          <SmdChip position={[-0.6, TOP, 0.9]} />
+          <Trimmer position={[1.3, TOP, 0.7]} />
+        </>
+      );
+    case 'rain':
+    case 'water_level': {
+      const rain = id === 'rain';
+      return (
+        <>
+          <Box size={[rain ? 4 : 2, 0.16, 4.4]} position={[0, TOP + 0.08, -hz - 2.4]} color={rain ? '#111318' : '#a3171c'} rough={0.4} radius={0.03} />
+          {(rain ? [-1.5, -0.9, -0.3, 0.3, 0.9, 1.5] : [-0.6, -0.3, 0, 0.3, 0.6]).map((x) => (
+            <Box key={x} size={[0.14, 0.03, 3.8]} position={[x, TOP + 0.175, -hz - 2.4]} color={GOLD} metal={1} rough={0.3} radius={0.01} cast={false} />
+          ))}
+          <SmdChip position={[0, TOP, 0.2]} />
+          <Text text={def.shortName} w={2} h={0.4} at={[0, TOP + 0.005, hz - 0.3]} />
+        </>
+      );
+    }
+    case 'coin_motor':
+      return (
+        <>
+          <Cyl r={1.25} h={0.6} position={[0, TOP + 0.3, -0.2]} color={STEEL} metal={1} rough={0.25} />
+          <Cyl r={0.2} h={0.04} position={[0, TOP + 0.62, -0.2]} color="#475569" metal={1} rough={0.4} cast={false} />
+          <Text text="VIBRATE" w={1.8} h={0.4} at={[0, TOP + 0.005, hz - 0.3]} />
+        </>
+      );
+    case 'laser':
+      return (
+        <>
+          <Cyl r={0.6} h={2.2} position={[0, TOP + 0.65, -hz + 0.6]} rotation={[HALF_PI, 0, 0]} color={GOLD} metal={1} rough={0.25} />
+          <Cyl r={0.3} h={0.08} position={[0, TOP + 0.65, -hz - 0.52]} rotation={[HALF_PI, 0, 0]} color="#ef4444" rough={0.05} seg={14} />
+          <Smd position={[0, TOP, 0.9]} />
+          <Text text="650nm" w={1.4} h={0.4} at={[0, TOP + 0.005, hz - 0.3]} />
+        </>
+      );
     case 'distance': {
       const sharp = dev.startsWith('gp2y');
       return (
@@ -615,6 +716,16 @@ const MODULE_COLORS: Partial<Record<DetailId, string>> = {
   rtc: '#1648b8',
   charger: '#1648b8',
   transformer_sense: '#1648b8',
+  tds_probe: '#1648b8',
+  turbidity: '#14532d',
+  flow: '#111318',
+  uv: '#5b21b6',
+  tilt: '#1648b8',
+  mic: '#a3171c',
+  rain: '#1648b8',
+  water_level: '#a3171c',
+  coin_motor: '#14532d',
+  laser: '#111318',
 };
 
 export function DetailModel({ id, comp, def }: PartProps & { id: Exclude<DetailId, 'fpga_board'> }) {

@@ -55,7 +55,7 @@ const MEGA32_DIP40: Pick<BoardPinout, 'left' | 'right' | 'macros'> = {
 
 const ATMEGA328_DIP28: Pick<BoardPinout, 'left' | 'right'> = {
   left: 'rst|PC6/RST d0|PD0/RX|0 d1|PD1/TX|1 d2|PD2|2 d3|PD3~|3 d4|PD4|4 5v|VCC gnd|GND xtal1|XTAL1 xtal2|XTAL2 d5|PD5~|5 d6|PD6~|6 d7|PD7|7 d8|PB0|8',
-  right: 'a5|PC5/SCL|19|5 a4|PC4/SDA|18|4 a3|PC3|17|3 a2|PC2|16|2 a1|PC1|15|1 a0|PC0|14|0 gnd2|GND aref|AREF 5v2|AVCC d13|PB5/SCK|13 d12|PB4/MISO|12 d11|PB3/MOSI|11 d10|PB2~|10 d9|PB1~|9',
+  right: 'a5|PC5/SCL|19|5 a4|PC4/SDA|18|4 a3|PC3|17|3 a2|PC2|16|2 a1|PC1|15|1 a0|PC0|14|0 gnd2|GND aref|AREF 5v2|AVCC d13|PB5/SCK|13 d12|PB4/MISO|12 d11|PB3/MOSI~|11 d10|PB2~|10 d9|PB1~|9',
 };
 
 /**
@@ -101,12 +101,16 @@ const ATMEGA2560_TQFP100 = ((): Pick<BoardPinout, 'left' | 'right' | 'macros'> =
 const BOARDS: Record<string, BoardPinout> = {
   atmega32a_dip: { arch: 'avr_atmega32', ...MEGA32_DIP40 },
   atmega16a_dip: { arch: 'avr_atmega16', ...MEGA32_DIP40 },
-  atmega8a_dip: { arch: 'avr_atmega8', ...ATMEGA328_DIP28 },
+  atmega8a_dip: {
+    arch: 'avr_atmega8',
+    left: ATMEGA328_DIP28.left.replace(/(PD[356])~/g, '$1'),
+    right: ATMEGA328_DIP28.right,
+  },
   atmega2560_tqfp: { arch: 'avr_atmega2560', ...ATMEGA2560_TQFP100 },
   esp32_devkit: {
     arch: 'esp32',
-    left: 'rst|EN io36|VP/36|9|1 io39|VN/39|10|2 io34|D34|8|0 io35|D35|11|3 io32|D32|6 io33|D33|7 io25|D25|25 io26|D26|26 io27|D27|27 io14|D14|14 io12|D12|12 io13|D13|13 gnd|GND vin|VIN',
-    right: 'io23|D23/MOSI|23 io22|D22/SCL|22 tx0|TX0|1 rx0|RX0|3 io21|D21/SDA|21 io19|D19/MISO|19 io18|D18/SCK|18 io5|D5/CS|5 io17|TX2/17|17 io16|RX2/16|16 io4|D4|4 io2|D2/LED|2 io15|D15|15 gnd2|GND 3v3|3V3',
+    left: 'rst|EN io36|VP/36|9|1 io39|VN/39|10|2 io34|D34|8|0 io35|D35|11|3 io32|D32|6|6 io33|D33|7|7 io25|D25|25|8 io26|D26|26|9 io27|D27|27|10 io14|D14|14|11 io12|D12|12|12 io13|D13|13|13 gnd|GND vin|VIN',
+    right: 'io23|D23/MOSI|23 io22|D22/SCL|22 tx0|TX0|1 rx0|RX0|3 io21|D21/SDA|21 io19|D19/MISO|19 io18|D18/SCK|18 io5|D5/CS|5 io17|TX2/17|17 io16|RX2/16|16 io4|D4|4|14 io2|D2/LED|2|15 io15|D15|15|16 gnd2|GND 3v3|3V3',
     macros: { LED_BUILTIN: 2 },
     aliases: { 32: 6, 33: 7, 34: 8, 35: 11, 36: 9, 39: 10 },
   },
@@ -117,22 +121,22 @@ const BOARDS: Record<string, BoardPinout> = {
    */
   esp32_wroom32: {
     arch: 'esp32',
-    left: 'gnd|GND vdd|3V3 rst|EN io36|SENSOR_VP/IO36|9|1 io39|SENSOR_VN/IO39|10|2 io34|IO34|8|0 io35|IO35|11|3 io32|IO32|6 io33|IO33|7 io25|IO25|25 io26|IO26|26 io27|IO27|27 io14|IO14|14 io12|IO12|12 gnd2|GND io13|IO13|13 io9|SD2/IO9 io10|SD3/IO10 io11|CMD/IO11 io6|CLK/IO6 io7|SD0/IO7 io8|SD1/IO8 io15|IO15|15 io2|IO2/LED|2',
-    right: 'gnd3|GND io23|IO23/MOSI|23 io22|IO22/SCL|22 tx0|TXD0/IO1|1 rx0|RXD0/IO3|3 io21|IO21/SDA|21 nc|NC io19|IO19/MISO|19 io18|IO18/SCK|18 io5|IO5/CS|5 io17|IO17|17 io16|IO16|16 io4|IO4|4 io0|IO0/BOOT gnd4|GND-PAD',
+    left: 'gnd|GND vdd|3V3 rst|EN io36|SENSOR_VP/IO36|9|1 io39|SENSOR_VN/IO39|10|2 io34|IO34|8|0 io35|IO35|11|3 io32|IO32|6|6 io33|IO33|7|7 io25|IO25|25|8 io26|IO26|26|9 io27|IO27|27|10 io14|IO14|14|11 io12|IO12|12|12 gnd2|GND io13|IO13|13|13 io9|SD2/IO9 io10|SD3/IO10 io11|CMD/IO11 io6|CLK/IO6 io7|SD0/IO7 io8|SD1/IO8 io15|IO15|15|16 io2|IO2/LED|2|15',
+    right: 'gnd3|GND io23|IO23/MOSI|23 io22|IO22/SCL|22 tx0|TXD0/IO1|1 rx0|RXD0/IO3|3 io21|IO21/SDA|21 nc|NC io19|IO19/MISO|19 io18|IO18/SCK|18 io5|IO5/CS|5 io17|IO17|17 io16|IO16|16 io4|IO4|4|14 io0|IO0/BOOT|0|17 gnd4|GND-PAD',
     macros: { LED_BUILTIN: 2 },
     aliases: { 32: 6, 33: 7, 34: 8, 35: 11, 36: 9, 39: 10 },
   },
   esp32_s3: {
     arch: 'esp32_s3',
-    left: '3v3|3V3 3v32|3V3 rst|RST io4|IO4|4|4 io5|IO5|5|5 io6|IO6|6 io7|IO7|7 io15|IO15|15 io16|IO16|16 io17|IO17|17 io18|IO18|18 io8|IO8/SDA|8|0 io3|IO3|3|3 io46|IO46 io9|IO9/SCL|9 io10|IO10|10 io11|IO11|11 io12|IO12|12 io13|IO13|13 io14|IO14|14 5v|5V gnd|GND',
-    right: 'gnd2|GND io43|TX/43|22 io44|RX/44|23 io1|IO1|1|1 io2|IO2|2|2 io42|IO42|24 io41|IO41|25 io40|IO40|26 io39|IO39|27 io38|IO38/LED|28 io37|IO37 io36|IO36 io35|IO35 io0|IO0/BOOT|0 io45|IO45|29 io48|IO48|30 io47|IO47|31 io21|IO21|21 io20|IO20/D+|20 io19|IO19/D-|19 gnd3|GND gnd4|GND',
+    left: '3v3|3V3 3v32|3V3 rst|RST io4|IO4|4|4 io5|IO5|5|5 io6|IO6|6|6 io7|IO7|7|7 io15|IO15|15|14 io16|IO16|16|15 io17|IO17|17|16 io18|IO18|18|17 io8|IO8/SDA|8|0 io3|IO3|3|3 io46|IO46 io9|IO9/SCL|9|8 io10|IO10|10|9 io11|IO11|11|10 io12|IO12|12|11 io13|IO13|13|12 io14|IO14|14|13 5v|5V gnd|GND',
+    right: 'gnd2|GND io43|TX/43|22 io44|RX/44|23 io1|IO1|1|1 io2|IO2|2|2 io42|IO42|24 io41|IO41|25 io40|IO40|26 io39|IO39|27 io38|IO38/LED|28 io37|IO37 io36|IO36 io35|IO35 io0|IO0/BOOT|0 io45|IO45|29 io48|IO48|30 io47|IO47|31 io21|IO21|21 io20|IO20/D+|20|19 io19|IO19/D-|19|18 gnd3|GND gnd4|GND',
     macros: { LED_BUILTIN: 28 },
     aliases: { 38: 28, 39: 27, 40: 26, 41: 25, 42: 24, 43: 22, 44: 23, 45: 29, 47: 31, 48: 30 },
   },
   esp32_c3: {
     arch: 'esp32_c3',
     left: '5v|5V gnd|GND 3v3|3V3 io4|IO4|4|4 io3|IO3|3|3 io2|IO2|2|2 io1|IO1|1|1 io0|IO0|0|0',
-    right: 'io5|IO5|5 io6|IO6|6 io7|IO7|7 io8|IO8/SDA/LED|8 io9|IO9/SCL|9 io10|IO10|10 io20|RX/20|20 io21|TX/21|21',
+    right: 'io5|IO5|5|8 io6|IO6|6 io7|IO7|7 io8|IO8/SDA/LED|8 io9|IO9/SCL|9 io10|IO10|10 io20|RX/20|20 io21|TX/21|21',
     macros: { LED_BUILTIN: 8 },
   },
   esp8266_nodemcu: {
@@ -148,14 +152,14 @@ const BOARDS: Record<string, BoardPinout> = {
   },
   arduino_nano: {
     arch: 'avr_nano',
-    left: 'd1|D1/TX|1 d0|D0/RX|0 rst|RST gnd|GND d2|D2|2 d3|D3~|3 d4|D4|4 d5|D5~|5 d6|D6~|6 d7|D7|7 d8|D8|8 d9|D9~|9 d10|D10~|10 d11|D11/MOSI|11 d12|D12/MISO|12',
+    left: 'd1|D1/TX|1 d0|D0/RX|0 rst|RST gnd|GND d2|D2|2 d3|D3~|3 d4|D4|4 d5|D5~|5 d6|D6~|6 d7|D7|7 d8|D8|8 d9|D9~|9 d10|D10~|10 d11|D11/MOSI~|11 d12|D12/MISO|12',
     right: 'vin|VIN gnd2|GND rst2|RST 5v|5V a7|A7 a6|A6 a5|A5/SCL|19|5 a4|A4/SDA|18|4 a3|A3|17|3 a2|A2|16|2 a1|A1|15|1 a0|A0|14|0 aref|AREF 3v3|3V3 d13|D13/LED|13',
   },
   // 5 V / 16 MHz Pro Mini; A4-A7 are the inboard holes
   arduino_pro_mini: {
     arch: 'avr_nano',
     left: 'd1|TXO/D1|1 d0|RXI/D0|0 rst|RST gnd|GND d2|D2|2 d3|D3~|3 d4|D4|4 d5|D5~|5 d6|D6~|6 d7|D7|7 d8|D8|8 d9|D9~|9 a4|A4/SDA|18|4 a5|A5/SCL|19|5',
-    right: 'vin|RAW gnd2|GND rst2|RST 5v|VCC a3|A3|17|3 a2|A2|16|2 a1|A1|15|1 a0|A0|14|0 d13|D13/LED|13 d12|D12/MISO|12 d11|D11/MOSI|11 d10|D10~|10 a6|A6 a7|A7',
+    right: 'vin|RAW gnd2|GND rst2|RST 5v|VCC a3|A3|17|3 a2|A2|16|2 a1|A1|15|1 a0|A0|14|0 d13|D13/LED|13 d12|D12/MISO|12 d11|D11/MOSI~|11 d10|D10~|10 a6|A6 a7|A7',
   },
   wemos_d1_mini: {
     arch: 'esp8266',
@@ -166,45 +170,45 @@ const BOARDS: Record<string, BoardPinout> = {
   arduino_mega: {
     arch: 'avr_mega',
     left: 'rst|RST 3v3|3V3 5v|5V gnd|GND gnd2|GND vin|VIN a0|A0|14|0 a1|A1|15|1 a2|A2|16|2 a3|A3|17|3 a4|A4|18|4 a5|A5|19|5 a6|A6 a7|A7 a8|A8 a9|A9 a10|A10 a11|A11 a12|A12 a13|A13 a14|A14 a15|A15 d22|D22 d24|D24 d26|D26 d28|D28 d30|D30 d32|D32 d34|D34 d36|D36 d38|D38 d40|D40 d42|D42 d44|D44~ d46|D46~ d48|D48 d50|D50/MISO d52|D52/SCK 5v2|5V gnd3|GND',
-    right: 'scl|SCL aref|AREF gnd4|GND d13|D13/LED|13 d12|D12~|12 d11|D11~|11 d10|D10~|10 d9|D9~|9 d8|D8~|8 d7|D7~|7 d6|D6~|6 d5|D5~|5 d4|D4~|4 d3|D3~|3 d2|D2~|2 d1|TX0|1 d0|RX0|0 d14|TX3 d15|RX3 d16|TX2 d17|RX2 d18|TX1 d19|RX1 sda|SDA d23|D23 d25|D25 d27|D27 d29|D29 d31|D31 d33|D33 d35|D35 d37|D37 d39|D39 d41|D41 d43|D43 d45|D45~ d47|D47 d49|D49 d51|D51/MOSI d53|D53/SS',
+    right: 'scl|SCL aref|AREF gnd4|GND d13|D13/LED~|13 d12|D12~|12 d11|D11~|11 d10|D10~|10 d9|D9~|9 d8|D8~|8 d7|D7~|7 d6|D6~|6 d5|D5~|5 d4|D4~|4 d3|D3~|3 d2|D2~|2 d1|TX0|1 d0|RX0|0 d14|TX3 d15|RX3 d16|TX2 d17|RX2 d18|TX1 d19|RX1 sda|SDA d23|D23 d25|D25 d27|D27 d29|D29 d31|D31 d33|D33 d35|D35 d37|D37 d39|D39 d41|D41 d43|D43 d45|D45~ d47|D47 d49|D49 d51|D51/MOSI d53|D53/SS',
   },
   arduino_leonardo: {
     arch: 'avr_leonardo',
     left: 'ioref|IOREF rst|RST 3v3|3V3 5v|5V gnd|GND gnd2|GND vin|VIN a0|A0|14|0 a1|A1|15|1 a2|A2|16|2 a3|A3|17|3 a4|A4|18|4 a5|A5|19|5',
-    right: 'scl|SCL sda|SDA aref|AREF gnd3|GND d13|D13/LED|13 d12|D12|12 d11|D11~|11 d10|D10~|10 d9|D9~|9 d8|D8|8 d7|D7|7 d6|D6~|6 d5|D5~|5 d4|D4|4 d3|D3/SCL|3 d2|D2/SDA|2 d1|D1/TX|1 d0|D0/RX|0',
+    right: 'scl|SCL sda|SDA aref|AREF gnd3|GND d13|D13/LED~|13 d12|D12|12 d11|D11~|11 d10|D10~|10 d9|D9~|9 d8|D8|8 d7|D7|7 d6|D6~|6 d5|D5~|5 d4|D4|4 d3|D3/SCL~|3 d2|D2/SDA|2 d1|D1/TX|1 d0|D0/RX|0',
   },
   attiny85: {
     arch: 'avr_attiny85',
     left: 'rst|PB5/RST pb3|PB3/A3|3|3 pb4|PB4/A2|4|2 gnd|GND',
-    right: '5v|VCC pb2|PB2/SCK|2|1 pb1|PB1/MISO|1 pb0|PB0/MOSI|0',
+    right: '5v|VCC pb2|PB2/SCK|2|1 pb1|PB1/MISO~|1 pb0|PB0/MOSI~|0',
   },
   atmega328p_dip: { arch: 'avr_atmega328p', ...ATMEGA328_DIP28 },
   attiny13a: {
     arch: 'avr_attiny85',
     left: 'rst|PB5/RST pb3|PB3/A3|3|3 pb4|PB4/A2|4|2 gnd|GND',
-    right: '5v|VCC pb2|PB2/SCK|2|1 pb1|PB1/MISO|1 pb0|PB0/MOSI|0',
+    right: '5v|VCC pb2|PB2/SCK|2|1 pb1|PB1/MISO~|1 pb0|PB0/MOSI~|0',
   },
   stm32f103: {
     arch: 'stm32f103',
-    left: 'vbat|VBAT pc13|PC13/LED|13 pc14|PC14|30 pc15|PC15|31 pa0|PA0|0|0 pa1|PA1|1|1 pa2|PA2/TX2|2|2 pa3|PA3/RX2|3|3 pa4|PA4/CS|4|4 pa5|PA5/SCK|5|5 pa6|PA6/MISO|6 pa7|PA7/MOSI|7 pb0|PB0|17 pb1|PB1|18 pb10|PB10|24 pb11|PB11|25 rst|RST 3v3|3V3 gnd|GND gnd2|GND',
+    left: 'vbat|VBAT pc13|PC13/LED|13 pc14|PC14|30 pc15|PC15|31 pa0|PA0|0|0 pa1|PA1|1|1 pa2|PA2/TX2|2|2 pa3|PA3/RX2|3|3 pa4|PA4/CS|4|4 pa5|PA5/SCK|5|5 pa6|PA6/MISO|6|6 pa7|PA7/MOSI|7|7 pb0|PB0|17|8 pb1|PB1|18|9 pb10|PB10|24 pb11|PB11|25 rst|RST 3v3|3V3 gnd|GND gnd2|GND',
     right: 'pb12|PB12|26 pb13|PB13|27 pb14|PB14|28 pb15|PB15|29 pa8|PA8|8 pa9|PA9/TX1|9 pa10|PA10/RX1|10 pa11|PA11|14 pa12|PA12|15 pa15|PA15|16 pb3|PB3|19 pb4|PB4|20 pb5|PB5|21 pb6|PB6/SCL|11 pb7|PB7/SDA|12 pb8|PB8|22 pb9|PB9|23 5v|5V gnd3|GND 3v32|3V3',
     macros: { LED_BUILTIN: 13 },
   },
   stm32f411: {
     arch: 'stm32f411',
     left: 'pb12|PB12|26 pb13|PB13|27 pb14|PB14|28 pb15|PB15|29 pa8|PA8|8 pa9|PA9/TX|9 pa10|PA10/RX|10 pa11|PA11|14 pa12|PA12|15 pa15|PA15|16 pb3|PB3|19 pb4|PB4|20 pb5|PB5|21 pb6|PB6/SCL|11 pb7|PB7/SDA|12 pb8|PB8|22 pb9|PB9|23 5v|5V gnd|GND 3v3|3V3',
-    right: 'vbat|VBAT pc13|PC13/LED|13 pc14|PC14|30 pc15|PC15|31 rst|RST pa0|PA0/KEY|0|0 pa1|PA1|1|1 pa2|PA2|2|2 pa3|PA3|3|3 pa4|PA4/CS|4|4 pa5|PA5/SCK|5|5 pa6|PA6/MISO|6 pa7|PA7/MOSI|7 pb0|PB0|17 pb1|PB1|18 pb2|PB2|25 pb10|PB10|24 3v32|3V3 gnd2|GND 5v2|5V',
+    right: 'vbat|VBAT pc13|PC13/LED|13 pc14|PC14|30 pc15|PC15|31 rst|RST pa0|PA0/KEY|0|0 pa1|PA1|1|1 pa2|PA2|2|2 pa3|PA3|3|3 pa4|PA4/CS|4|4 pa5|PA5/SCK|5|5 pa6|PA6/MISO|6|6 pa7|PA7/MOSI|7|7 pb0|PB0|17|8 pb1|PB1|18|9 pb2|PB2|25 pb10|PB10|24 3v32|3V3 gnd2|GND 5v2|5V',
     macros: { LED_BUILTIN: 13 },
   },
   stm32f401: {
     arch: 'stm32f401',
-    left: 'ioref|IOREF rst|NRST 3v3|3V3 5v|5V gnd|GND gnd2|GND vin|VIN pa0|A0/PA0|0|0 pa1|A1/PA1|1|1 pa4|A2/PA4|4|4 pb0|A3/PB0|14 pc1|A4/PC1|15 pc0|A5/PC0|16 pc13|BTN/PC13|13',
+    left: 'ioref|IOREF rst|NRST 3v3|3V3 5v|5V gnd|GND gnd2|GND vin|VIN pa0|A0/PA0|0|0 pa1|A1/PA1|1|1 pa4|A2/PA4|4|4 pb0|A3/PB0|14|8 pc1|A4/PC1|15|9 pc0|A5/PC0|16|10 pc13|BTN/PC13|13',
     right: 'pb8|D15/SCL/PB8|23 pb9|D14/SDA/PB9|22 aref|AREF gnd3|GND pa5|D13/LED/PA5|5|5 pa6|D12/PA6|6 pa7|D11/PA7|7 pb6|D10/PB6|11 pc7|D9/PC7|21 pa9|D8/PA9|9 pa8|D7/PA8|8 pb10|D6/PB10|20 pb4|D5/PB4|19 pb5|D4/PB5|18 pb3|D3/PB3|17 pa10|D2/PA10|10 pa2|D1/TX/PA2|2|2 pa3|D0/RX/PA3|3|3 pb7|CN7/PB7|12',
-    macros: { LED_BUILTIN: 5 },
+    macros: { LED_BUILTIN: 5, A0: 0, A1: 1, A2: 4, A3: 14, A4: 15, A5: 16 },
   },
   pic16f877a: {
     arch: 'pic16f877a',
-    left: 'rst|MCLR ra0|RA0/AN0|14|0 ra1|RA1/AN1|15|1 ra2|RA2/AN2|16|2 ra3|RA3/AN3|17|3 ra4|RA4|24 ra5|RA5/AN4|18|4 re0|RE0/AN5|19|5 re1|RE1|20 re2|RE2 5v|VDD gnd|VSS osc1|OSC1 osc2|OSC2 rc0|RC0|21 rc1|RC1|22 rc2|RC2/CCP1|9 rc3|RC3/SCL|23 rd0|RD0|0 rd1|RD1|1',
+    left: 'rst|MCLR ra0|RA0/AN0|14|0 ra1|RA1/AN1|15|1 ra2|RA2/AN2|16|2 ra3|RA3/AN3|17|3 ra4|RA4|24 ra5|RA5/AN4|18|4 re0|RE0/AN5|19|5 re1|RE1/AN6|20|6 re2|RE2/AN7|32|7 5v|VDD gnd|VSS osc1|OSC1 osc2|OSC2 rc0|RC0|21 rc1|RC1/CCP2|22 rc2|RC2/CCP1|9 rc3|RC3/SCL|23 rd0|RD0|0 rd1|RD1|1',
     right: 'rb7|RB7|31 rb6|RB6|30 rb5|RB5|29 rb4|RB4|6 rb3|RB3|5 rb2|RB2|4 rb1|RB1|3 rb0|RB0/INT|2 5v2|VDD gnd2|VSS rd7|RD7|28 rd6|RD6|27 rd5|RD5|26 rd4|RD4|25 rc7|RC7/RX|12 rc6|RC6/TX|11 rc5|RC5|13 rc4|RC4/SDA|10 rd3|RD3|8 rd2|RD2|7',
   },
   at89c51: {
@@ -214,15 +218,16 @@ const BOARDS: Record<string, BoardPinout> = {
   },
   msp430g2553: {
     arch: 'msp430g2553',
-    left: '3v3|VCC p1_0|P1.0/LED|2 p1_1|P1.1/RX|3 p1_2|P1.2/TX|4 p1_3|P1.3/A3|5|5 p1_4|P1.4|8|0 p1_5|P1.5|12 p2_0|P2.0|9 p2_1|P2.1/PWM|10 p2_2|P2.2|11',
-    right: 'gnd|GND p2_6|P2.6/XIN|16 p2_7|P2.7/XOUT|17 test|TEST rst|RST p1_7|P1.7/SDA|7 p1_6|P1.6/SCL/LED2|6 p2_5|P2.5|15 p2_4|P2.4|14 p2_3|P2.3|13',
-    macros: { LED_BUILTIN: 2 },
+    left: '3v3|VCC p1_0|P1.0/LED|2|2 p1_1|P1.1/RX|3|3 p1_2|P1.2/TX|4|4 p1_3|P1.3/A3|5|5 p1_4|P1.4|8|0 p1_5|P1.5|12|8 p2_0|P2.0|9 p2_1|P2.1/PWM|10 p2_2|P2.2|11',
+    right: 'gnd|GND p2_6|P2.6/XIN|16 p2_7|P2.7/XOUT|17 test|TEST rst|RST p1_7|P1.7/SDA|7|7 p1_6|P1.6/SCL/LED2|6|6 p2_5|P2.5|15 p2_4|P2.4|14 p2_3|P2.3|13',
+    // analogRead(A0..A7) = P1.0..P1.7
+    macros: { LED_BUILTIN: 2, A0: 2, A1: 3, A2: 4, A3: 5, A4: 8, A5: 12, A6: 6, A7: 7 },
   },
   teensy40: {
     arch: 'teensy40',
-    left: 'gnd|GND d0|0/RX1|0 d1|1/TX1|1 d2|2~|2 d3|3~|3 d4|4~|4 d5|5~|5 d6|6~|6 d7|7|7 d8|8|8 d9|9~|9 d10|10/CS|10 d11|11/MOSI|11 d12|12/MISO|12',
-    right: 'vin|VIN gnd2|GND 3v3|3V3 d23|23/A9|23 d22|22/A8|22 d21|21/A7|21 d20|20/A6|20 a5|A5/SCL|19|5 a4|A4/SDA|18|4 a3|A3|17|3 a2|A2|16|2 a1|A1|15|1 a0|A0|14|0 d13|13/LED|13',
-    macros: { LED_BUILTIN: 13 },
+    left: 'gnd|GND d0|0/RX1|0 d1|1/TX1|1 d2|2~|2 d3|3~|3 d4|4~|4 d5|5~|5 d6|6~|6 d7|7~|7 d8|8~|8 d9|9~|9 d10|10/CS|10 d11|11/MOSI|11 d12|12/MISO|12',
+    right: 'vin|VIN gnd2|GND 3v3|3V3 d23|23/A9|23 d22|22/A8|22 d21|21/A7|21|7 d20|20/A6|20|6 a5|A5/SCL|19|5 a4|A4/SDA|18|4 a3|A3|17|3 a2|A2|16|2 a1|A1|15|1 a0|A0|14|0 d13|13/LED|13',
+    macros: { LED_BUILTIN: 13, A6: 20, A7: 21, A8: 22, A9: 23 },
   },
 };
 
@@ -247,8 +252,8 @@ const parse = (row: string): ParsedPin[] =>
 const toSpec = (p: ParsedPin): PinSpec => {
   if (/^(3v3|5v)\d*$/.test(p.id)) return [p.id, p.label, 'power', 'out'];
   if (/^gnd\d*$/.test(p.id)) return [p.id, p.label, 'power', 'bidir'];
-  // bare modules take their supply on `vdd` instead of making their own rails
-  if (p.id === 'vdd') return [p.id, p.label, 'power', 'in'];
+  // bare modules take their supply on `vdd` / `vcc` instead of making their own rails
+  if (p.id === 'vdd' || p.id === 'vcc') return [p.id, p.label, 'power', 'in'];
   // pins without a firmware function are plain analog terminals (wireable, never driven by the digital engine)
   return [p.id, p.label, p.bit === undefined ? 'analog' : 'mixed', 'bidir'];
 };
@@ -268,6 +273,13 @@ export function boardGpio(arch: string): Array<{ pinId: string; label: string; b
   return [...parse(b.left), ...parse(b.right)]
     .filter((p) => p.bit !== undefined)
     .map((p) => ({ pinId: p.id, label: p.label, bit: p.bit!, ...(p.adc !== undefined ? { adc: p.adc } : {}) }));
+}
+
+/** boardGpio() plus pins that only another package of the same chip brings out */
+export function firmwareGpio(arch: string): ReturnType<typeof boardGpio> {
+  // the bare WROOM-32 module has IO0, which the DevKit keeps for its BOOT button
+  const extra = arch === 'esp32' ? [{ pinId: 'io0', label: 'IO0/BOOT', bit: 0, adc: 17 }] : [];
+  return [...boardGpio(arch), ...extra];
 }
 
 export interface AvrChipRoute {
@@ -304,7 +316,7 @@ export function boardCompileEnv(arch: string): BoardCompileEnv | undefined {
   const b = byArch(arch);
   if (!b) return undefined;
   const macros: Record<string, string> = {};
-  for (const p of boardGpio(arch)) {
+  for (const p of firmwareGpio(arch)) {
     // A0..A15 keep the Arduino numbering that analogRead() already understands
     if (!/^a\d+$/.test(p.pinId)) macros[p.pinId.toUpperCase()] = String(p.bit);
   }

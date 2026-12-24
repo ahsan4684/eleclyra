@@ -88,7 +88,8 @@ export function SharedLinkPrompt({ onLoaded }: { onLoaded?: () => void }) {
     const st = useCircuitStore.getState();
     const safe = protectLocalIcs(allowScripts ? pending.doc : disableScripts(pending.doc), st.customIcLibrary);
     st.setRunning(false);
-    st.importDocument(safe);
+    // the choice about scripts was made in this dialog
+    st.importDocument(safe, { scriptsApproved: true });
     close();
     if (onLoaded) requestAnimationFrame(onLoaded);
   };

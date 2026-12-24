@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { stackComponents, routeNets, type NetSpec } from '../../src/engine/autoWire.ts';
 import { PRESET_CIRCUITS } from '../../src/engine/presets.ts';
+import { LESSONS } from '../../src/lessons/index.ts';
+import { buildLessonDocument } from '../../src/lessons/layout.ts';
 import type { CircuitDocument, ComponentType, PlacedComponent, PropValue } from '../../src/engine/types.ts';
 import { runErc, type ErcRule } from '../../src/erc/index.ts';
 
@@ -148,5 +150,36 @@ describe('ERC rules', () => {
   it('reports a freshly placed part only as a hint', () => {
     const doc = circuit([res('r')], []);
     expect(runErc(doc).map((p) => [p.rule, p.severity])).toEqual([['not-wired', 'info']]);
+  });
+});
+
+describe('ERC coil and board pin rules', () => {
+  const sw = (extra: PlacedComponent[], extraNets: string[][]) =>
+    circuit(
+      [v('v'), part('k', 'dc_motor', { resistance: 50 }), part('q', 'nmos'), part('b', 'logic_in'), gnd(), ...extra],
+      [['v.pos', 'k.pos', ...(extraNets[0] ?? [])], ['k.neg', 'q.d', ...(extraNets[1] ?? [])], ['b.out', 'q.g'], ['q.s', 'v.neg', 'g.gnd']],
+    );
+
+  it('wants a flyback diode the right way round', () => {
+    expect(rules(sw([], []))).toEqual(['flyback-missing']);
+    expect(rules(sw([part('d', 'diode')], [['d.k'], ['d.a']]))).toEqual([]);
+    expect(rules(sw([part('d', 'diode')], [['d.a'], ['d.k']]))).toContain('flyback-reversed');
+  });
+
+  it('flags too much pin current and too high a pin voltage', () => {
+    const load = (ohms: number) => circuit([part('u', 'mcu_avr'), res('r', ohms)], [['u.d13', 'r.a'], ['r.b', 'u.gnd']]);
+    expect(rules(load(47))).toEqual(['pin-current']);
+    expect(rules(load(330))).toEqual([]);
+    const hot = circuit([v('v', 12), part('u', 'mcu_avr')], [['v.pos', 'u.d2'], ['v.neg', 'u.gnd']]);
+    expect(rules(hot)).toContain('pin-voltage');
+  });
+});
+
+describe('ERC raises no false alarms on the lessons', () => {
+  const docs: Array<[string, CircuitDocument]> = [
+    ...LESSONS.map((l) => [l.id, buildLessonDocument(l)] as [string, CircuitDocument]),
+  ];
+  it.each(docs)('%s', (_id, doc) => {
+    expect(runErc(doc).filter((p) => p.severity !== 'info').map((p) => `${p.rule}: ${p.message}`)).toEqual([]);
   });
 });

@@ -85,6 +85,14 @@ export abstract class VirtualMCU {
   abstract getMnaDrivers(comp: PlacedComponent, netlist: CompiledNetlist): MixedSignalDriver[];
   abstract getTelemetry(): McuTelemetry;
 
+  /** Addressable LED data a sketch has sent out, as 0xRRGGBB per pixel */
+  ledStrips(): Array<{ pinId: string; pixels: number[] }> {
+    return [];
+  }
+
+  /** A different chip: forget what was kept across restarts */
+  eraseEeprom(): void {}
+
   /** Bytes typed into the serial monitor, delivered to the chip's UART RX */
   serialWrite(_text: string): void {}
 

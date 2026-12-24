@@ -204,7 +204,7 @@ describe('unsupported float uses', () => {
 
 describe('unsupported list uses', () => {
   it('reports a line number', () => {
-    expect(err('a = [1]\nb = a[0:1]')).toMatch(/^2: Slicing/);
+    expect(err('a = [1]\nb = a[0:1:0]')).toMatch(/^2: A slice step/);
     expect(err('a = [1]\na.extend([2])')).toMatch(/^2: .*extend/);
     expect(err('a = []\na.append(1)\na.append("x")')).toMatch(/^3: .*changes type/);
   });
@@ -220,7 +220,7 @@ describe('unsupported dictionary uses', () => {
 
 describe('unsupported class uses', () => {
   it('reports a line number', () => {
-    expect(err('class A(B):\n    pass')).toMatch(/^1: Inheritance/);
+    expect(err('class A(B):\n    pass')).toMatch(/^1: Base class 'B'/);
     expect(err('class A:\n    x = 1')).toMatch(/^2: A class can only contain methods/);
     expect(err('class A:\n    pass\na = A()\nprint(a.x)')).toMatch(/^4: AttributeError/);
     expect(err('class A:\n    pass\na = A()\na.go()')).toMatch(/^4: AttributeError/);
@@ -234,5 +234,98 @@ describe('unsupported exception uses', () => {
     expect(err('try:\n    pass')).toMatch(/^1: 'try' needs/);
     expect(err('while True:\n    try:\n        break\n    finally:\n        pass')).toMatch(/^3: .*finally/);
     expect(err('with x:\n    pass')).toMatch(/^1: 'with'/);
+  });
+});
+
+describe('lists inside functions and methods', () => {
+  it('builds comprehensions, slices and literals in a function, afresh on every call', () => {
+    const py = [
+      'data = [1, 2, 3, 4, 5]',
+      'def f(k):',
+      '    a = [x * k for x in data if x > 1]',
+      '    b = data[1:4]',
+      '    c = a[::-1]',
+      '    d = [7, 8]',
+      '    d.append(k)',
+      '    print(a)',
+      '    print(b)',
+      '    print(c)',
+      '    print(d)',
+      '    return sum([x for x in data[:2]]) + len(c)',
+      'print(f(2))',
+      'print(f(3))',
+    ].join('\n');
+    expect(run(py)).toEqual(['[4, 6, 8, 10]', '[2, 3, 4]', '[10, 8, 6, 4]', '[7, 8, 2]', '7', '[6, 9, 12, 15]', '[2, 3, 4]', '[15, 12, 9, 6]', '[7, 8, 3]', '7']);
+  });
+
+  it('works in methods, loops and on a global list', () => {
+    const py = [
+      'g = [0]',
+      'class C:',
+      '    def __init__(self, n):',
+      '        self.n = n',
+      '    def go(self):',
+      '        global g',
+      '        sq = [i * i for i in range(self.n)]',
+      '        for v in sq[1:]:',
+      '            print(v)',
+      '        for w in [self.n, 9]:',
+      '            print(w)',
+      '        g[0] = sq[-1]',
+      'C(3).go()',
+      'print(g[0])',
+    ].join('\n');
+    expect(run(py)).toEqual(['1', '4', '3', '9', '4']);
+  });
+
+  it('refuses a list in a recursive function', () => {
+    expect(err('def f(n):\n    a = [n]\n    if n > 0:\n        f(n - 1)\nf(2)')).toMatch(/^2: Lists cannot be created inside a recursive function/);
+  });
+});
+
+describe('single inheritance', () => {
+  it('inherits, overrides and chains super() on the simulated board', () => {
+    const py = `
+class Sensor:
+    def __init__(self, name, gain=2):
+        self.name = name
+        self.gain = gain
+    def scale(self, v):
+        return v * self.gain
+    def show(self, v):
+        print("v " + self.name, self.scale(v))
+    def kind(self):
+        print("sensor")
+
+class Offset(Sensor):
+    def __init__(self, name, off):
+        super().__init__(name, gain=3)
+        self.off = off
+    def scale(self, v):
+        return super().scale(v) + self.off
+    def kind(self):
+        super().kind()
+        print("offset")
+
+class Last(Offset):
+    def scale(self, v):
+        return super().scale(v) * 10
+
+a = Offset("a", 1)
+b = Last("b", 2)
+a.show(4)
+b.show(4)
+b.kind()
+`;
+    expect(run(py)).toEqual(expect.arrayContaining(['v a 13', 'v b 140', 'sensor', 'offset']));
+  });
+
+  it('reports what stays unsupported', () => {
+    expect(err('class A:\n    pass\nclass B:\n    pass\nclass C(A, B):\n    pass')).toMatch(/^5: Multiple inheritance/);
+    expect(err('class E(Exception):\n    pass')).toMatch(/^1: Custom exception/);
+    expect(err('super().go()')).toMatch(/^1: super\(\) only works/);
+    expect(err('class A:\n    def go(self):\n        super().go()')).toMatch(/^3: super\(\) needs a base/);
+    expect(err('class A:\n    pass\nclass B(A):\n    def go(self):\n        super().go()')).toMatch(/^5: AttributeError/);
+    expect(err('class A:\n    pass\nclass B(A):\n    pass\nx = A()\nx = B()')).toMatch(/^6: .*polymorphism/);
   });
 });

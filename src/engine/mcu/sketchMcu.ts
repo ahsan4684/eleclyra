@@ -319,6 +319,17 @@ export abstract class SketchCapableMcu extends VirtualMCU {
     return this.loadNative(payload, clockHz);
   }
 
+  ledStrips(): Array<{ pinId: string; pixels: number[] }> {
+    return this.sketch?.ledStrips() ?? [];
+  }
+
+  eraseEeprom(): void {
+    this.sketch?.eraseEeprom();
+    this.eraseNativeEeprom();
+  }
+
+  protected eraseNativeEeprom(): void {}
+
   serialWrite(text: string): void {
     if (this.sketch) this.sketch.serialWrite(text);
     else this.rxPending.push(...new TextEncoder().encode(text));

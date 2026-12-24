@@ -100,5 +100,7 @@ export function parseSI(text: string): number {
   if (!m) return NaN;
   const suffix = m[2] ?? '';
   const scale: Record<string, number> = { p: 1e-12, n: 1e-9, u: 1e-6, µ: 1e-6, m: 1e-3, k: 1e3, K: 1e3, M: 1e6, G: 1e9 };
-  return Number(m[1]) * (suffix.toLowerCase() === 'meg' ? 1e6 : (scale[suffix] ?? 1));
+  // only m and M differ by case (milli, mega); "10U" or "2N" must not silently lose their prefix
+  const key = suffix === 'M' || suffix === 'G' ? suffix : suffix.toLowerCase() === 'g' ? 'G' : suffix.toLowerCase();
+  return Number(m[1]) * (suffix.toLowerCase() === 'meg' ? 1e6 : (scale[key] ?? 1));
 }

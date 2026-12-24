@@ -1,5 +1,6 @@
 /** Full-screen solderless breadboard: plug in parts, run jumpers, power it up. */
 import { type ChangeEvent, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { useReturnFocus } from './useReturnFocus';
 import { autoColor, addJumper, addPowerSupply, BOARD_SIZES, connectedHoles, endpointAt, endpointPos, holeAt, JUMPER_COLORS, moveOnBoard, newBreadboard, occupancy, offBoardSpot, partCenter, placeOnBoard, rotateOnBoard, setColumns, snapPart } from '../breadboard/model.ts';
 import { BreadboardArt, eng, Jumper, PartArt } from '../breadboard/art.tsx';
 import { buildFromSchematic } from '../breadboard/autoBuild.ts';
@@ -126,6 +127,9 @@ function Breadboard({ onClose }: { onClose: () => void }) {
       return { s, tx: x - ((x - v.tx) * s) / v.s, ty: y - ((y - v.ty) * s) / v.s };
     });
   };
+
+  // Mounted only while open: restores focus to the opener on unmount.
+  useReturnFocus(true);
 
   useEffect(() => {
     const dialog = dialogRef.current;

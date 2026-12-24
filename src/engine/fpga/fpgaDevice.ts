@@ -212,6 +212,7 @@ export class FpgaDevice {
       pinBindings: this.bindings,
       onboardSwitches: Number(comp.props.swMask ?? 0) & 0x0f,
       onboardLeds: this.computeOnboardLeds(),
+      displayLog: [...this.inst.displayLog],
     };
   }
 }

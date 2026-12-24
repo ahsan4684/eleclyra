@@ -554,6 +554,284 @@ export function buildProtocolLab(name: string, lab: ProtocolLab): CircuitDocumen
   return buildDoc(name, lab.components, lab.nets, lab.probes);
 }
 
+// ---- Language demos: MicroPython, Wire + LiquidCrystal_I2C, serial input ----
+
+export const PYTHON_BLINK_DEMO_PY = `from machine import Pin
+import time
+
+led = Pin(13, Pin.OUT)
+count = 0
+
+while True:
+    led.value(1)
+    time.sleep_ms(250)
+    led.value(0)
+    time.sleep_ms(250)
+    count += 1
+    print("blink", count)
+`;
+
+const LCD_HELLO_CODE = `#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+int n = 0;
+
+void setup() {
+  Serial.begin(9600);
+  lcd.init();
+  lcd.backlight();
+  lcd.setCursor(0, 0);
+  lcd.print("Hello, Eleclyra");
+  Serial.println("LCD ready");
+}
+
+void loop() {
+  lcd.setCursor(0, 1);
+  lcd.print(n);
+  n = n + 1;
+  delay(10);
+}
+`;
+
+const SERIAL_ECHO_CODE = `// Type 1 or 0 in the serial monitor to switch the LED
+void setup() {
+  Serial.begin(9600);
+  pinMode(13, OUTPUT);
+  Serial.println("Send 1 or 0");
+}
+
+void loop() {
+  if (Serial.available() > 0) {
+    int c = Serial.read();
+    if (c == '1') {
+      digitalWrite(13, HIGH);
+      Serial.println("LED on");
+    }
+    if (c == '0') {
+      digitalWrite(13, LOW);
+      Serial.println("LED off");
+    }
+  }
+}
+`;
+
+function ledDemoParts(props: PlacedComponent['props']): ProtocolLab {
+  return {
+    components: [
+      part('mcu1', 'mcu_rv32', 'U1', { clockHz: 1_000_000, ...props }),
+      part('gnd1', 'ground', 'GND', {}),
+      part('r1', 'resistor', 'R1', { resistance: 220 }),
+      part('led1', 'led', 'D13 LED', { color: 'green', maxCurrentMa: 35 }),
+    ],
+    nets: [
+      { name: 'D13', pins: [['mcu1', 'd13'], ['r1', 'a']] },
+      { name: 'LED', pins: [['r1', 'b'], ['led1', 'a']] },
+      { name: 'GND', pins: [['gnd1', 'gnd'], ['mcu1', 'gnd'], ['led1', 'k']] },
+    ],
+    probes: probes([['D13', 'mcu1:d13']]),
+  };
+}
+
+/** compilePython(PYTHON_BLINK_DEMO_PY, 'rv32im').code, stored so the Python compiler stays out of the first download. A test keeps it current. */
+export const PYTHON_BLINK_DEMO_C = "// Generated from MicroPython. Edit the Python source, not this file.\nint g_led;\nint g_count;\nvoid pyrt_fail(const char *what, int line) {\n  Serial.print(what);\n  Serial.println(line);\n  while (1) { }\n}\nint pyrt_add(int a, int b, int line) {\n  int c = a + b;\n  if (((a ^ c) & (b ^ c)) < 0) pyrt_fail(\"OverflowError on line \", line);\n  return c;\n}\nint pyrt_dir[96];\nint pyrt_out[96];\nvoid pyrt_pin_init(int p, int mode) {\n  pinMode(p, mode);\n  pyrt_dir[p] = mode == 1;\n  delayMicroseconds(200);\n}\nvoid pyrt_pin_set(int p, int v) {\n  pyrt_out[p] = v != 0;\n  digitalWrite(p, pyrt_out[p]);\n}\nint pyrt_pin_get(int p) {\n  if (pyrt_dir[p]) return pyrt_out[p];\n  return digitalRead(p);\n}\nvoid pyrt_sleep_ms(int ms) {\n  while (ms > 1000) {\n    delay(1000);\n    ms = ms - 1000;\n  }\n  delay(ms);\n}\nvoid setup() {\n  pyrt_pin_init(13, 1);\n  g_led = 13;\n  g_count = 0;\n  while (1) {\n    pyrt_pin_set(g_led, 1);\n    pyrt_sleep_ms(250);\n    pyrt_pin_set(g_led, 0);\n    pyrt_sleep_ms(250);\n    g_count = pyrt_add(g_count, 1, 12);\n    Serial.print(\"blink\");\n    Serial.print(\" \");\n    Serial.print(g_count);\n    Serial.print(\"\\n\");\n  }\n}\nvoid loop() {\n}\n";
+
+function pythonDemoParts(): ProtocolLab {
+  return ledDemoParts({ python: PYTHON_BLINK_DEMO_PY, code: PYTHON_BLINK_DEMO_C, mode: 'c' });
+}
+
+export const PYTHON_CLASS_DEMO_PY = `from machine import Pin
+import time
+
+class Blinker:
+    def __init__(self, name, led):
+        self.name = name
+        self.led = led
+        self.count = 0
+
+    def toggle(self):
+        self.led.value(not self.led.value())
+        self.count += 1
+        print(self.name, self.count)
+
+fast = Blinker("fast", Pin(13, Pin.OUT))
+slow = Blinker("slow", Pin(12, Pin.OUT))
+ticks = 0
+
+while True:
+    fast.toggle()
+    if ticks % 3 == 0:
+        slow.toggle()
+    ticks += 1
+    time.sleep_ms(200)
+`;
+
+/** compilePython(PYTHON_CLASS_DEMO_PY, 'rv32im').code, stored like PYTHON_BLINK_DEMO_C */
+export const PYTHON_CLASS_DEMO_C = "// Generated from MicroPython. Edit the Python source, not this file.\nint g_fast;\nint g_slow;\nint g_ticks;\nint nobj0;\nconst char *f0_name[16];\nint f0_led[16];\nint f0_count[16];\nvoid pyrt_fail(const char *what, int line) {\n  Serial.print(what);\n  Serial.println(line);\n  while (1) { }\n}\nint pyrt_add(int a, int b, int line) {\n  int c = a + b;\n  if (((a ^ c) & (b ^ c)) < 0) pyrt_fail(\"OverflowError on line \", line);\n  return c;\n}\nint pyrt_mod(int a, int b, int line) {\n  if (b == 0) pyrt_fail(\"ZeroDivisionError on line \", line);\n  if (b == -1) return 0;\n  int r = a % b;\n  if (r != 0 && (r < 0) != (b < 0)) r = r + b;\n  return r;\n}\nint pyrt_dir[96];\nint pyrt_out[96];\nvoid pyrt_pin_init(int p, int mode) {\n  pinMode(p, mode);\n  pyrt_dir[p] = mode == 1;\n  delayMicroseconds(200);\n}\nvoid pyrt_pin_set(int p, int v) {\n  pyrt_out[p] = v != 0;\n  digitalWrite(p, pyrt_out[p]);\n}\nint pyrt_pin_get(int p) {\n  if (pyrt_dir[p]) return pyrt_out[p];\n  return digitalRead(p);\n}\nvoid pyrt_sleep_ms(int ms) {\n  while (ms > 1000) {\n    delay(1000);\n    ms = ms - 1000;\n  }\n  delay(ms);\n}\nvoid um0___init__(int l0_self, const char *l0_name, int l0_led);\nvoid um0_toggle(int l1_self);\nvoid um0___init__(int l0_self, const char *l0_name, int l0_led) {\n  f0_name[l0_self] = l0_name;\n  f0_led[l0_self] = l0_led;\n  f0_count[l0_self] = 0;\n}\nvoid um0_toggle(int l1_self) {\n  const char *t2_;\n  pyrt_pin_set(f0_led[l1_self], (!pyrt_pin_get(f0_led[l1_self])));\n  f0_count[l1_self] = pyrt_add(f0_count[l1_self], 1, 12);\n  t2_ = f0_name[l1_self];\n  Serial.print(t2_);\n  Serial.print(\" \");\n  Serial.print(f0_count[l1_self]);\n  Serial.print(\"\\n\");\n}\nvoid setup() {\n  int t0_;\n  int t1_;\n  if (nobj0 >= 16) pyrt_fail(\"MemoryError: too many Blinker objects on line \", 15);\n  t0_ = nobj0;\n  nobj0 = nobj0 + 1;\n  pyrt_pin_init(13, 1);\n  um0___init__(t0_, \"fast\", 13);\n  g_fast = t0_;\n  if (nobj0 >= 16) pyrt_fail(\"MemoryError: too many Blinker objects on line \", 16);\n  t1_ = nobj0;\n  nobj0 = nobj0 + 1;\n  pyrt_pin_init(12, 1);\n  um0___init__(t1_, \"slow\", 12);\n  g_slow = t1_;\n  g_ticks = 0;\n  while (1) {\n    um0_toggle(g_fast);\n    if ((pyrt_mod(g_ticks, 3, 21) == 0)) {\n      um0_toggle(g_slow);\n    }\n    g_ticks = pyrt_add(g_ticks, 1, 23);\n    pyrt_sleep_ms(200);\n  }\n}\nvoid loop() {\n}\n";
+
+export const WATER_ALARM_CODE = `// Water Level Alarm: the sensor output S goes to A0, the alarm LED to D13
+void setup() {
+  pinMode(13, OUTPUT);
+  Serial.begin(9600);
+}
+
+void loop() {
+  int level = analogRead(A0);
+  digitalWrite(13, level > 300 ? HIGH : LOW);
+  Serial.print("Water=");
+  Serial.println(level);
+  delay(200);
+}
+`;
+
+function pythonClassDemoParts(): ProtocolLab {
+  const lab = ledDemoParts({ python: PYTHON_CLASS_DEMO_PY, code: PYTHON_CLASS_DEMO_C, mode: 'c' });
+  lab.components.push(part('r2', 'resistor', 'R2', { resistance: 220 }), part('led2', 'led', 'D12 LED', { color: 'red', maxCurrentMa: 35 }));
+  lab.nets.find((n) => n.name === 'GND')!.pins.push(['led2', 'k']);
+  lab.nets.push({ name: 'D12', pins: [['mcu1', 'd12'], ['r2', 'a']] }, { name: 'LED2', pins: [['r2', 'b'], ['led2', 'a']] });
+  return { ...lab, probes: probes([['D13', 'mcu1:d13'], ['D12', 'mcu1:d12']]) };
+}
+
+function waterAlarmParts(): ProtocolLab {
+  const lab = ledDemoParts({ code: WATER_ALARM_CODE, mode: 'c' });
+  lab.components.push(part('v5', 'dc_source', '5V', { voltage: 5 }), part('water', 'comparator', 'Water Sensor', { deviceId: 'water_level', levelPct: 70 }));
+  lab.nets.find((n) => n.name === 'GND')!.pins.push(['v5', 'neg'], ['water', 'gnd']);
+  lab.nets.push({ name: '5V', pins: [['v5', 'pos'], ['water', 'vcc']] }, { name: 'S', pins: [['water', 's'], ['mcu1', 'a0']] });
+  return { ...lab, probes: probes([['Sensor S', 'water:s'], ['D13', 'mcu1:d13']]) };
+}
+
+export const FPGA_DISPLAY_VERILOG = `module top(input clk, output reg blink);
+  integer count = 0;
+  always @(posedge clk) begin
+    blink <= ~blink;
+    count = count + 1;
+    $display("tick %0d", count);
+  end
+  initial blink = 0;
+endmodule
+`;
+
+function fpgaDisplayParts(): ProtocolLab {
+  return {
+    components: [
+      part('clk1', 'clock', 'CLK 4Hz', { frequency: 4 }),
+      part('fpga1', 'fpga', 'ICE-64', { verilog: FPGA_DISPLAY_VERILOG, vdd: 3.3 }),
+      part('r1', 'resistor', 'R1', { resistance: 220 }),
+      part('led1', 'led', 'LED', { color: 'green', maxCurrentMa: 35 }),
+      part('gnd1', 'ground', 'GND', {}),
+    ],
+    nets: [
+      { name: 'CLK', pins: [['clk1', 'out'], ['fpga1', 'clk']] },
+      { name: 'Q', pins: [['fpga1', 'blink'], ['r1', 'a']] },
+      { name: 'LEDA', pins: [['r1', 'b'], ['led1', 'a']] },
+      { name: 'GND', pins: [['gnd1', 'gnd'], ['led1', 'k']] },
+    ],
+    probes: probes([['CLK', 'clk1:out'], ['LED', 'fpga1:blink']]),
+  };
+}
+
+function cd4060Parts(): ProtocolLab {
+  const components = [part('v5', 'dc_source', '5V', { voltage: 5 }), part('gnd1', 'ground', 'GND', {}), part('u1', 'comparator', 'CD4060', { deviceId: 'ic_cd4060', vdd: 5, crystalHz: 32768 })];
+  const gnd: Array<[string, string]> = [['gnd1', 'gnd'], ['v5', 'neg'], ['u1', 'gnd'], ['u1', 'rst']];
+  const nets: ProtocolLab['nets'] = [{ name: '5V', pins: [['v5', 'pos'], ['u1', 'vcc']] }, { name: 'GND', pins: gnd }];
+  for (const [n, q, color] of [[1, 'q14', 'red'], [2, 'q13', 'green']] as const) {
+    components.push(part(`r${n}`, 'resistor', `R${n}`, { resistance: 470 }), part(`led${n}`, 'led', `${q.toUpperCase()} LED`, { color, maxCurrentMa: 35 }));
+    nets.push({ name: q.toUpperCase(), pins: [['u1', q], [`r${n}`, 'a']] }, { name: `LED${n}`, pins: [[`r${n}`, 'b'], [`led${n}`, 'a']] });
+    gnd.push([`led${n}`, 'k']);
+  }
+  return { components, nets, probes: probes([['Q14 2 Hz', 'u1:q14'], ['Q13 4 Hz', 'u1:q13']]) };
+}
+
+function lcdDemoParts(): ProtocolLab {
+  const [sda, scl] = ['a4', 'a5'];
+  return {
+    components: [
+      part('mcu1', 'mcu_rv32', 'U1', { code: LCD_HELLO_CODE, mode: 'c', clockHz: 1_000_000, simStepUs: 10 }),
+      part('v5', 'dc_source', '5V', { voltage: 5 }),
+      part('gnd1', 'ground', 'GND', {}),
+      part('r_scl', 'resistor', 'R_SCL', { resistance: 4700 }),
+      part('r_sda', 'resistor', 'R_SDA', { resistance: 4700 }),
+      part('lcd', 'comparator', 'I2C LCD', { deviceId: 'lcd_16x2_i2c' }),
+    ],
+    nets: [
+      { name: '5V', pins: [['v5', 'pos'], ['lcd', 'vcc'], ['r_scl', 'a'], ['r_sda', 'a']] },
+      { name: 'GND', pins: [['gnd1', 'gnd'], ['v5', 'neg'], ['mcu1', 'gnd'], ['lcd', 'gnd']] },
+      { name: 'SDA', pins: [['mcu1', sda], ['r_sda', 'b'], ['lcd', 'sda']] },
+      { name: 'SCL', pins: [['mcu1', scl], ['r_scl', 'b'], ['lcd', 'scl']] },
+    ],
+    probes: probes([
+      ['SCL', `mcu1:${scl}`],
+      ['SDA', `mcu1:${sda}`],
+    ]),
+  };
+}
+
+export const LANGUAGE_DEMO_PRESETS: PresetDefinition[] = [
+  {
+    id: 'micropython-blink',
+    name: 'MicroPython Blink',
+    badge: 'MICROPYTHON',
+    description: 'A MicroPython program blinks an LED on D13 and prints a count to the serial monitor.',
+    recommendedSpeed: 1.0,
+    preferredInstrumentTab: 'oscilloscope',
+    document: buildProtocolLab('MicroPython Blink', pythonDemoParts()),
+  },
+  {
+    id: 'wire-lcd-hello',
+    name: 'I2C LCD with Wire',
+    badge: 'WIRE / LCD',
+    description: 'An Arduino sketch drives a 16x2 I2C LCD through Wire and LiquidCrystal_I2C.',
+    recommendedSpeed: 1.0,
+    preferredInstrumentTab: 'analyzer',
+    document: buildProtocolLab('I2C LCD Hello', lcdDemoParts()),
+  },
+  {
+    id: 'serial-input-led',
+    name: 'Serial Input LED Switch',
+    badge: 'SERIAL INPUT',
+    description: 'Send 1 or 0 from the serial monitor to switch the LED; the sketch replies on the same port.',
+    recommendedSpeed: 1.0,
+    preferredInstrumentTab: 'oscilloscope',
+    document: buildProtocolLab('Serial Input LED', ledDemoParts({ code: SERIAL_ECHO_CODE, mode: 'c' })),
+  },
+  {
+    id: 'python-class-blink',
+    name: 'Python Class Blinkers',
+    badge: 'PYTHON CLASS',
+    description: 'Two objects of one Python class blink two LEDs at different rates and print their counts.',
+    recommendedSpeed: 1.0,
+    preferredInstrumentTab: 'oscilloscope',
+    document: buildProtocolLab('Python Class Blinkers', pythonClassDemoParts()),
+  },
+  {
+    id: 'water-level-alarm',
+    name: 'Water Level Alarm',
+    badge: 'SENSOR MODULE',
+    description: 'An Arduino reads a water level sensor and lights the alarm LED. Change the water depth in the inspector.',
+    recommendedSpeed: 1.0,
+    preferredInstrumentTab: 'oscilloscope',
+    document: buildProtocolLab('Water Level Alarm', waterAlarmParts()),
+  },
+  {
+    id: 'fpga-display-ticks',
+    name: 'FPGA $display Ticker',
+    badge: 'VERILOG',
+    description: 'Verilog toggles an LED on each clock edge and prints a tick count with $display.',
+    recommendedSpeed: 1.0,
+    preferredInstrumentTab: 'oscilloscope',
+    document: buildProtocolLab('FPGA $display Ticker', fpgaDisplayParts()),
+  },
+  {
+    id: 'cd4060-blinker',
+    name: 'CD4060 Oscillator Blinker',
+    badge: 'CD4060',
+    description: 'A CD4060 divides its 32768 Hz oscillator down to blink LEDs at 2 Hz and 4 Hz.',
+    recommendedSpeed: 1.0,
+    preferredInstrumentTab: 'oscilloscope',
+    document: buildProtocolLab('CD4060 Oscillator Blinker', cd4060Parts()),
+  },
+];
+
 export const PROTOCOL_SENSOR_PRESETS: PresetDefinition[] = [
   {
     id: 'i2c-sensor-lab',

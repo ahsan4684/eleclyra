@@ -33,6 +33,7 @@ import {
 } from '../engine/mcu/registry.ts';
 import { buildDefaultRp2040BlinkBin } from '../engine/mcu/rp2040Instance.ts';
 import type { FirmwareBinaryPayload } from '../engine/mcu/virtualMcu.ts';
+import { isDemoSource } from '../engine/mcu/sketchMcu.ts';
 import DebuggerPanel from './DebuggerPanel.tsx';
 import { useCircuitStore } from '../store/circuitStore.ts';
 import BlocksEditor from './BlocksEditor.tsx';
@@ -190,6 +191,12 @@ export default function CodeStudioPanel() {
     }
   }, [targetComp?.id, targetComp?.props.code, targetComp?.props.verilog, targetComp?.props.mode, targetComp?.props.python]);
 
+  // Sketches run on the built-in core on every board; uploaded binaries and the demo firmware do not
+  const canDebug =
+    isMcuTarget &&
+    targetComp !== null &&
+    !targetComp.props.firmwareData &&
+    (targetComp.type === 'mcu_rv32' || !isDemoSource(String(targetComp.props.code ?? '')));
   const mcuTel = isMcuTarget && targetComp ? mcuStates[targetComp.id] : undefined;
   const fpgaTel = targetComp?.type === 'fpga' ? fpgaStates[targetComp.id] : undefined;
   const compileErrors = isMcuTarget
@@ -502,7 +509,7 @@ export default function CodeStudioPanel() {
       {targetComp ? (
         <>
           {/* Action Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 bg-slate-950/60 px-3 py-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 bg-slate-950/60 px-2 py-1.5">
             <div className="flex items-center gap-1.5">
               {isMcuTarget && (
                 <button
@@ -510,7 +517,7 @@ export default function CodeStudioPanel() {
                   aria-pressed={showBlocks}
                   onClick={() => setShowBlocks((v) => !v)}
                   title="Program this chip with blocks instead of typing"
-                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
                     showBlocks
                       ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-300'
                       : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-cyan-300'
@@ -525,7 +532,7 @@ export default function CodeStudioPanel() {
                   aria-pressed={pyMode}
                   onClick={togglePython}
                   title="Write MicroPython (a subset); it is translated to C for this board"
-                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
                     pyMode
                       ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-300'
                       : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-cyan-300'
@@ -539,7 +546,7 @@ export default function CodeStudioPanel() {
                   <button
                     type="button"
                     onClick={() => handleModeSwitch('c')}
-                    className={`rounded px-2 py-0.5 font-medium ${
+                    className={`rounded px-2 py-0.5 font-medium whitespace-nowrap ${
                       mcuMode === 'c' && !pyMode ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'
                     }`}
                   >
@@ -548,7 +555,7 @@ export default function CodeStudioPanel() {
                   <button
                     type="button"
                     onClick={() => handleModeSwitch('asm')}
-                    className={`rounded px-2 py-0.5 font-medium ${
+                    className={`rounded px-2 py-0.5 font-medium whitespace-nowrap ${
                       mcuMode === 'asm' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'
                     }`}
                   >
@@ -594,7 +601,7 @@ export default function CodeStudioPanel() {
               )}
 
               <span
-                className={`flex items-center gap-1 text-[11px] font-medium ${
+                className={`flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
                   isCompiledOk ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
@@ -655,11 +662,11 @@ export default function CodeStudioPanel() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    title="Upload compiled .hex, .elf, or .bin firmware locally"
-                    className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-cyan-400/50 hover:text-cyan-300"
+                    title="Upload compiled firmware (.hex, .elf or .bin) from this computer"
+                    aria-label="Upload firmware"
+                    className="rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-cyan-300"
                   >
-                    <Upload className="h-3 w-3" />
-                    .hex/.elf/.bin
+                    <Upload className="h-3.5 w-3.5" />
                   </button>
                   <input
                     ref={fileInputRef}
@@ -704,7 +711,7 @@ export default function CodeStudioPanel() {
                 type="button"
                 onClick={handleCompile}
                 disabled={remoteStatus.kind === 'busy'}
-                className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold whitespace-nowrap transition disabled:opacity-50 ${
                   isMcuTarget
                     ? 'bg-cyan-500/25 text-cyan-200 hover:bg-cyan-500/35'
                     : 'bg-purple-500/25 text-purple-200 hover:bg-purple-500/35'
@@ -713,7 +720,7 @@ export default function CodeStudioPanel() {
                 <Play className="h-3 w-3" />
                 {isMcuTarget ? 'Compile & Run' : 'Synthesize RTL'}
               </button>
-              {targetComp.type === 'mcu_rv32' && (
+              {canDebug && (
                 <button
                   type="button"
                   onClick={() => setDebugging((v) => !v)}
@@ -794,7 +801,7 @@ export default function CodeStudioPanel() {
 
           {/* Monaco Code Editor */}
           <div className={showBlocks && isMcuTarget ? 'hidden' : 'min-h-0 flex-1'}>
-            {debugging && targetComp.type === 'mcu_rv32' && !targetComp.props.firmwareData ? (
+            {debugging && canDebug ? (
               <DebuggerPanel componentId={targetComp.id} source={String(targetComp.props.code ?? '')} />
             ) : (
               <Editor
@@ -993,6 +1000,11 @@ export default function CodeStudioPanel() {
 
               {targetComp.type === 'fpga' && fpgaTel && activeFpgaTab === 'console' && (
                 <div className="space-y-1.5 text-slate-300">
+                  {fpgaTel.displayLog && fpgaTel.displayLog.length > 0 && (
+                    <pre aria-label="Verilog $display output" className="max-h-24 overflow-y-auto whitespace-pre-wrap text-emerald-300">
+                      {fpgaTel.displayLog.join('\n')}
+                    </pre>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2 text-purple-300">
                     <span>
                       {fpgaTel.moduleName}: {fpgaTel.lutCount} LUTs · {fpgaTel.ffCount} DFFs · {fpgaTel.netCount} Nets

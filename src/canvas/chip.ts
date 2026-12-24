@@ -61,6 +61,8 @@ interface ChipLayout {
   titleVertical: boolean;
   titleY: number;
   skin: Skin;
+  /** Pin names take the whole width, so there is no middle column for extras */
+  tight: boolean;
 }
 
 const PIN_FONT = `9px ${MONO}`;
@@ -117,17 +119,33 @@ function buildLayout(input: ChipRenderInput): ChipLayout {
 
   const hasLR = raw.some((p) => p.side === 'l' || p.side === 'r');
   const hasTB = raw.some((p) => p.side === 't' || p.side === 'b');
-  const hw = W / 2 - (hasLR ? 12 : 6);
+  let hw = W / 2 - (hasLR ? 12 : 6);
   const hh = H / 2 - (hasTB ? 12 : 8);
   // boards keep a wider middle column for their status read-out
   const minCenter = skin.board ? Math.min(50, hw * 0.42) : 15;
-  const maxH = Math.max(14, hasLR ? hw - 4 - minCenter : hw - 4);
+  let maxH = Math.max(14, hasLR ? hw - 4 - minCenter : hw - 4);
   const maxV = Math.max(14, hh - 4 - (hasTB && hasLR ? 8 : skin.board ? 36 : 12));
+
+  // Narrow chips: rather than cut names to "V…", shorten the leads and let each row use the whole width
+  const sideways = raw.filter((p) => p.side === 'l' || p.side === 'r');
+  const tight = !skin.board && sideways.some((p) => textWidth(ctx, PIN_FONT, p.label) > maxH);
+  if (tight) {
+    hw = W / 2 - 6;
+    maxH = hw * 2 - 10;
+  }
+  /** Room for one left/right name: the pin across from it (same row) gets what it needs, up to half */
+  const roomFor = (p: (typeof raw)[number]): number => {
+    if (!tight) return maxH;
+    const other = sideways.find((q) => q.side !== p.side && Math.abs(q.y - p.y) < 9);
+    if (!other) return maxH;
+    const free = hw * 2 - 15;
+    return Math.max(14, free - Math.min(free / 2, textWidth(ctx, PIN_FONT, other.label)));
+  };
 
   let longest = 0;
   const pins: ChipPin[] = raw.map((p) => {
     const vertical = p.side === 't' || p.side === 'b';
-    const text = fitText(ctx, PIN_FONT, p.label, vertical ? maxV : maxH);
+    const text = fitText(ctx, PIN_FONT, p.label, vertical ? maxV : roomFor(p));
     if (!vertical) longest = Math.max(longest, textWidth(ctx, PIN_FONT, text));
     return {
       x: p.x,
@@ -154,9 +172,39 @@ function buildLayout(input: ChipRenderInput): ChipLayout {
     else if (!skin.board && !hasTB && textWidth(ctx, TITLE_FONT, title) <= hh * 2 - 14 && room >= 13) titleVertical = true;
     else titleLines = [fitText(ctx, TITLE_FONT, title, room)];
   }
-  const titleY = skin.board ? -hh + (hasTB ? Math.min(hh * 0.55, maxV + 14) : 19) : 0;
+  let titleY = skin.board ? -hh + (hasTB ? Math.min(hh * 0.55, maxV + 14) : 19) : 0;
+  if (tight) {
+    titleLines = [title];
+    titleVertical = false;
+    titleY = freeTitleRow(ctx, pins, hw, hh, textWidth(ctx, TITLE_FONT, title));
+  } else if (skin.board && hasTB && titleLines.length === 1) {
+    // turned boards: a long name hanging from the top must not run through the title
+    const half = textWidth(ctx, TITLE_FONT, titleLines[0]!) / 2;
+    const hit = pins.some((p) => p.side === 't' && Math.abs(p.x) < half + 5 && -hh + 5 + textWidth(ctx, PIN_FONT, p.text) > titleY - 5);
+    if (hit) titleY = freeTitleRow(ctx, pins, hw, hh, half * 2);
+  }
 
-  return { def, bindings: comp.type === 'fpga' ? fpga?.pinBindings : undefined, customIc, hw, hh, pins, center, titleLines, titleVertical, titleY, skin };
+  return { def, bindings: comp.type === 'fpga' ? fpga?.pinBindings : undefined, customIc, hw, hh, pins, center, titleLines, titleVertical, titleY, skin, tight };
+}
+
+/** Height at which a title of this width crosses no pin name; just above the body if there is none. */
+function freeTitleRow(ctx: CanvasRenderingContext2D, pins: ChipPin[], hw: number, hh: number, width: number): number {
+  const half = width / 2 + 2;
+  const boxes = pins.map((p) => {
+    const len = textWidth(ctx, PIN_FONT, p.text);
+    if (p.side === 'l') return [-hw + 5, -hw + 5 + len, p.y - 5, p.y + 5] as const;
+    if (p.side === 'r') return [hw - 5 - len, hw - 5, p.y - 5, p.y + 5] as const;
+    if (p.side === 't') return [p.x - 5, p.x + 5, -hh + 5, -hh + 5 + len] as const;
+    return [p.x - 5, p.x + 5, hh - 5 - len, hh - 5] as const;
+  });
+  if (half <= hw) {
+    for (let d = 0; d <= hh - 8; d++) {
+      for (const y of [-d, d]) {
+        if (!boxes.some(([x0, x1, y0, y1]) => x0 < half && x1 > -half && y0 < y + 6 && y1 > y - 6)) return y;
+      }
+    }
+  }
+  return -hh - 8;
 }
 
 function boardTitle(comp: PlacedComponent, def: ComponentDefinition, fpga?: FpgaTelemetry): string {
@@ -308,12 +356,12 @@ export function drawChip(input: ChipRenderInput): void {
     below = hh;
   } else {
     const n = L.titleLines.length;
-    const top = skin.board ? L.titleY : L.titleY - ((n - 1) * 12) / 2;
+    const top = skin.board || L.tight ? L.titleY : L.titleY - ((n - 1) * 12) / 2;
     for (let i = 0; i < n; i++) ctx.fillText(L.titleLines[i]!, 0, top + i * 12);
     below = top + (n - 1) * 12 + 9;
   }
 
-  drawChipExtras(input, L, below);
+  if (!L.tight) drawChipExtras(input, L, below);
   drawLiveScreen(ctx, L, telemetry);
   ctx.restore();
 }
@@ -420,11 +468,11 @@ function drawChipExtras(input: ChipRenderInput, L: ChipLayout, top: number): voi
     return;
   }
 
-  drawModuleArt(ctx, comp, L, top, bottom);
+  drawModuleArt(ctx, comp, L, top, bottom, telemetry?.rgb);
 }
 
 /** Small picture of the module under its title, when the middle column has room for it. */
-function drawModuleArt(ctx: CanvasRenderingContext2D, comp: PlacedComponent, L: ChipLayout, top: number, bottom: number): void {
+function drawModuleArt(ctx: CanvasRenderingContext2D, comp: PlacedComponent, L: ChipLayout, top: number, bottom: number, rgb?: string): void {
   const id = String(comp.props.deviceId ?? '');
   if (L.titleVertical) return;
   const w = Math.min(40, L.center * 2 - 4);
@@ -433,10 +481,10 @@ function drawModuleArt(ctx: CanvasRenderingContext2D, comp: PlacedComponent, L: 
   const y = top + 2;
 
   if (id === 'ws2812b') {
-    const hex = String(comp.props.colorHex ?? '#22d3ee');
+    const hex = rgb ?? String(comp.props.colorHex ?? '#22d3ee');
     const col = isHexColor(hex) ? hex : '#22d3ee';
     const r = Math.min(h / 2, 8);
-    drawGlow(ctx, 0, y + r, r * 3.2, col, 0.9);
+    if (col !== '#000000') drawGlow(ctx, 0, y + r, r * 3.2, col, 0.9);
     ctx.fillStyle = col;
     ctx.beginPath();
     ctx.roundRect(-r, y, r * 2, r * 2, 3);

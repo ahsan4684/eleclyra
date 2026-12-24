@@ -28,9 +28,30 @@ body,
 }
 
 /* One visible focus ring for every control */
-:where(button, select, a, summary, [role="tab"]):focus-visible {
+:where(button, select, textarea, input, a, summary, [tabindex="0"], [role="tab"]):focus-visible {
   outline: 2px solid var(--accent-cyan);
   outline-offset: 1px;
+}
+
+/* Disabled controls look and feel disabled */
+:where(button, input, select, textarea):disabled {
+  cursor: not-allowed;
+}
+
+/* Secondary text stays readable on the dark panels (hover and state colors still win) */
+@layer utilities {
+  .text-slate-500 {
+    color: #8594ab;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 .tabular-nums {

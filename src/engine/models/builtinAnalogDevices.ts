@@ -246,15 +246,20 @@ export function stampBuiltinAnalogDevice(
       const nGnd = getPinNode(comp.id, 'gnd');
       const vVcc = nodeV(nVcc);
       const vGnd = nodeV(nGnd);
-      stampG(nVcc, nGnd, 1 / 7500);
       for (const ch of ['1', '2'] as const) {
+        const nCtrl = getPinNode(comp.id, `ctrl${ch}`);
+        // internal 5k-5k-5k divider, tapped by CTRL at 2/3 of the supply
+        if (nCtrl > 0) {
+          stampG(nVcc, nCtrl, 1 / 5000);
+          stampG(nCtrl, nGnd, 1 / 10000);
+        } else stampG(nVcc, nGnd, 1 / 15000);
         const res = stepTimer555(
           vVcc,
           vGnd,
           nodeV(getPinNode(comp.id, `trig${ch}`)),
           nodeV(getPinNode(comp.id, `thres${ch}`)),
           nodeV(getPinNode(comp.id, `rst${ch}`)),
-          null,
+          nCtrl > 0 ? nodeV(nCtrl) : null,
           state.timer555Out.get(`${comp.id}:${ch}`) ?? false,
         );
         stampG(getPinNode(comp.id, `rst${ch}`), nVcc, 1e-5); // RESET pulled high
@@ -576,7 +581,7 @@ export function extractBuiltinAnalogTelemetry(
         nv(`trig${ch}`),
         nv(`thres${ch}`),
         nv(`rst${ch}`),
-        null,
+        getPinNode(comp.id, `ctrl${ch}`) > 0 ? nv(`ctrl${ch}`) : null,
         state.timer555Out.get(`${comp.id}:${ch}`) ?? false,
       );
       if (converged) state.timer555Out.set(`${comp.id}:${ch}`, res.outHigh);

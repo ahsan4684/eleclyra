@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -29,27 +29,89 @@ export function getVmax(sim: SimRenderData | null): number {
   return v;
 }
 
-/** One wire (runs, bends and the two drops to the pads) as a single geometry: one draw call per wire. */
-export function buildWireGeometry(points: WireSegment['points'], r: number): THREE.BufferGeometry | null {
-  const parts: THREE.BufferGeometry[] = [];
-  const at = (p: { x: number; y: number }, y = WIRE_Y) => new THREE.Vector3(U(p.x), y, U(p.y));
-  const up = new THREE.Vector3(0, 1, 0);
+/**
+ * A header pin on top of a PCB: a wire ending there runs above the board and drops onto the pin.
+ * The box is the board's footprint in document units; `run` and `tip` are scene heights.
+ */
+export interface PinLift {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  run: number;
+  tip: number;
+}
+
+/** Keyed by the pin's document position, `x,y`. */
+export type PinLifts = Map<string, PinLift>;
+
+type Pt = WireSegment['points'][number];
+
+const liftAt = (lifts: PinLifts, p: Pt | undefined) => (p ? lifts.get(`${p.x},${p.y}`) : undefined);
+
+const inside = (l: PinLift, p: Pt) => p.x >= l.x0 && p.x <= l.x1 && p.y >= l.y0 && p.y <= l.y1;
+
+/** Wire height over a point, given the raised pins at its two ends. */
+function heightAt(p: Pt, ends: PinLift[]): number {
+  let y = WIRE_Y;
+  for (const l of ends) if (l.run > y && inside(l, p)) y = l.run;
+  return y;
+}
+
+/** The wire's centre line: it rises just outside a board's edge and stays above the board up to the pin. */
+function wirePath(points: Pt[], ends: PinLift[]): THREE.Vector3[] {
+  const out: THREE.Vector3[] = [];
+  const push = (p: Pt, y: number) => {
+    const v = new THREE.Vector3(U(p.x), y, U(p.y));
+    if (!out.length || out[out.length - 1]!.distanceToSquared(v) > 1e-10) out.push(v);
+  };
   for (let i = 1; i < points.length; i++) {
-    const a = at(points[i - 1]!);
-    const b = at(points[i]!);
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    // split the segment where it crosses a board edge
+    const cuts = [0, 1];
+    for (const l of ends) {
+      for (const t of [(l.x0 - a.x) / (b.x - a.x), (l.x1 - a.x) / (b.x - a.x), (l.y0 - a.y) / (b.y - a.y), (l.y1 - a.y) / (b.y - a.y)]) {
+        if (t > 0 && t < 1) cuts.push(t);
+      }
+    }
+    cuts.sort((m, n) => m - n);
+    const at = (t: number): Pt => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    for (let k = 1; k < cuts.length; k++) {
+      const y = heightAt(at((cuts[k - 1]! + cuts[k]!) / 2), ends);
+      push(at(cuts[k - 1]!), y);
+      push(at(cuts[k]!), y);
+    }
+  }
+  return out;
+}
+
+/** One wire (runs, bends and the two drops to the pads) as a single geometry: one draw call per wire. */
+export function buildWireGeometry(points: WireSegment['points'], r: number, lifts?: PinLifts): THREE.BufferGeometry | null {
+  if (points.length < 2) return null;
+  const first = lifts && liftAt(lifts, points[0]);
+  const last = lifts && liftAt(lifts, points[points.length - 1]);
+  const ends = [first, last].filter((l): l is PinLift => !!l);
+  const path = wirePath(points, ends);
+  const parts: THREE.BufferGeometry[] = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  const tube = (a: THREE.Vector3, b: THREE.Vector3) => {
     const dir = b.clone().sub(a);
     const len = dir.length();
-    if (len < 1e-6) continue;
+    if (len < 1e-6) return;
     const g = new THREE.CylinderGeometry(r, r, len, 8, 1, true);
     g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir.normalize()));
-    const mid = a.add(b).multiplyScalar(0.5);
-    parts.push(g.translate(mid.x, mid.y, mid.z));
-  }
-  points.forEach((p, i) => {
-    const end = i === 0 || i === points.length - 1;
-    const v = at(p);
-    parts.push(new THREE.SphereGeometry(r, 8, 6).translate(v.x, v.y, v.z));
-    if (end) parts.push(new THREE.CylinderGeometry(r, r, WIRE_Y, 8, 1, true).translate(v.x, WIRE_Y / 2, v.z));
+    parts.push(g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2));
+  };
+  const ball = (v: THREE.Vector3) => parts.push(new THREE.SphereGeometry(r, 8, 6).translate(v.x, v.y, v.z));
+  path.forEach((v, i) => {
+    ball(v);
+    if (i) tube(path[i - 1]!, v);
+  });
+  // the drop at each end: onto the header pin from above, or down to the pad
+  [first, last].forEach((l, i) => {
+    const v = path[i ? path.length - 1 : 0];
+    if (v) tube(v, new THREE.Vector3(v.x, l ? l.tip : 0, v.z));
   });
   const merged = parts.length ? mergeGeometries(parts) : null;
   for (const g of parts) g.dispose();
@@ -58,13 +120,14 @@ export function buildWireGeometry(points: WireSegment['points'], r: number): THR
 
 interface WireMeshProps {
   wire: WireSegment;
+  lifts: PinLifts;
   selected: boolean;
   hovered: boolean;
   onDown: (wireId: string, e: { stopPropagation: () => void; nativeEvent: PointerEvent }) => void;
   onHover: (wireId: string | null) => void;
 }
 
-function WireMesh({ wire, selected, hovered, onDown, onHover }: WireMeshProps) {
+const WireMesh = memo(function WireMesh({ wire, lifts, selected, hovered, onDown, onHover }: WireMeshProps) {
   const material = useMemo(
     // glossy PVC insulation rather than bare metal, so the voltage colour stays readable under the studio lights
     () => new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.28, metalness: 0.12 }),
@@ -72,7 +135,10 @@ function WireMesh({ wire, selected, hovered, onDown, onHover }: WireMeshProps) {
   );
   useEffect(() => () => material.dispose(), [material]);
   const r = selected ? 0.12 : 0.09;
-  const geometry = useMemo(() => buildWireGeometry(wire.points, r), [wire.points, r]);
+  // only this wire's own two ends matter, so moving an unrelated part does not rebuild it
+  const liftKey = JSON.stringify([liftAt(lifts, wire.points[0]), liftAt(lifts, wire.points[wire.points.length - 1])]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const geometry = useMemo(() => buildWireGeometry(wire.points, r, lifts), [wire.points, r, liftKey]);
   useEffect(() => () => geometry?.dispose(), [geometry]);
 
   useFrame(() => {
@@ -101,16 +167,18 @@ function WireMesh({ wire, selected, hovered, onDown, onHover }: WireMeshProps) {
       {geometry && <mesh geometry={geometry} material={material} castShadow />}
     </group>
   );
-}
+});
 
 export function WireLayer({
   wires,
+  lifts,
   selectedWireIds,
   hoveredWireId,
   onWireDown,
   onWireHover,
 }: {
   wires: WireSegment[];
+  lifts: PinLifts;
   selectedWireIds: string[];
   hoveredWireId: string | null;
   onWireDown: WireMeshProps['onDown'];
@@ -123,6 +191,7 @@ export function WireLayer({
         <WireMesh
           key={w.id}
           wire={w}
+          lifts={lifts}
           selected={sel.has(w.id)}
           hovered={hoveredWireId === w.id}
           onDown={onWireDown}
@@ -139,9 +208,13 @@ export function WireLayer({
 
 const MAX_BEADS = 2400;
 
-export function CurrentBeads({ wires }: { wires: WireSegment[] }) {
+export function CurrentBeads({ wires, lifts }: { wires: WireSegment[]; lifts: PinLifts }) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const metrics = useMemo(() => wires.map((w) => polylineMetrics(w.points)), [wires]);
+  const raised = useMemo(
+    () => wires.map((w) => [liftAt(lifts, w.points[0]), liftAt(lifts, w.points[w.points.length - 1])].filter((l): l is PinLift => !!l)),
+    [wires, lifts],
+  );
   const phases = useRef<Float32Array>(new Float32Array(0));
   const dummy = useMemo(() => new THREE.Object3D(), []);
 
@@ -174,7 +247,7 @@ export function CurrentBeads({ wires }: { wires: WireSegment[] }) {
       for (let k = 0; k < count && n < MAX_BEADS; k++) {
         const s = ph + k * gap;
         const p = pointAlong(pts, m, s);
-        dummy.position.set(U(p.x), WIRE_Y + 0.08, U(p.y));
+        dummy.position.set(U(p.x), heightAt(p, raised[wi]!) + 0.08, U(p.y));
         const sc = 0.55 + Math.min(0.5, aI * 20);
         dummy.scale.setScalar(sc);
         dummy.updateMatrix();
@@ -200,9 +273,11 @@ const junctionMat = () =>
 export function Junctions() {
   const [pts, setPts] = useState<Array<{ x: number; y: number }>>([]);
   const sigRef = useRef('');
+  const seenRef = useRef<unknown>(null);
   useFrame(() => {
     const j = liveSimRef.current?.junctions;
-    if (!j) return;
+    if (!j || j === seenRef.current) return;
+    seenRef.current = j;
     // The worker sends a fresh array every snapshot; only re-render when the points really change.
     const sig = j.map((p) => `${p.x},${p.y}`).join(';');
     if (sig !== sigRef.current) {

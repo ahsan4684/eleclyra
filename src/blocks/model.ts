@@ -16,6 +16,10 @@ export const MATH_OPS = ['+', '-', '*', '/', '%'] as const;
 export const COMPARE_OPS = ['==', '!=', '<', '<=', '>', '>='] as const;
 export const LOGIC_OPS = ['&&', '||'] as const;
 
+/** Built-in values that take other values, with the number they take. */
+export const FUNCTIONS = { random: 2, map: 5, constrain: 3, min: 2, max: 2, abs: 1 } as const;
+export type FunctionName = keyof typeof FUNCTIONS;
+
 export type PinModeName = (typeof PIN_MODES)[number];
 export type MathOp = (typeof MATH_OPS)[number];
 export type CompareOp = (typeof COMPARE_OPS)[number];
@@ -28,6 +32,10 @@ export type Expr =
   | { kind: 'digitalRead'; pin: string }
   | { kind: 'analogRead'; pin: string }
   | { kind: 'millis' }
+  | { kind: 'micros' }
+  | { kind: 'serialAvailable' }
+  | { kind: 'serialRead' }
+  | { kind: 'call'; fn: FunctionName; args: Expr[] }
   | { kind: 'math'; op: MathOp; left: Expr; right: Expr }
   | { kind: 'compare'; op: CompareOp; left: Expr; right: Expr }
   | { kind: 'logic'; op: LogicOp; left: Expr; right: Expr }
@@ -46,7 +54,12 @@ export type StmtBody =
   | { kind: 'changeVar'; name: string; by: Expr }
   | { kind: 'if'; cond: Expr; then: Stmt[]; else: Stmt[] | null }
   | { kind: 'repeat'; count: Expr; body: Stmt[] }
-  | { kind: 'while'; cond: Expr; body: Stmt[] };
+  | { kind: 'while'; cond: Expr; body: Stmt[] }
+  /** Counts a variable from `from` up to and including `to` */
+  | { kind: 'for'; name: string; from: Expr; to: Expr; body: Stmt[] }
+  | { kind: 'break' }
+  | { kind: 'tone'; pin: string; freq: Expr; ms: Expr }
+  | { kind: 'noTone'; pin: string };
 
 /** `id` only lives in memory (React keys and editing); it is not saved. */
 export type Stmt = StmtBody & { id: number };
@@ -85,7 +98,7 @@ const RESERVED_NAMES = new Set(
     'for friend goto if index inline int j0 j1 jn long loop main map max micros millis min mutable namespace new not ' +
     'operator or pinmode private protected public random register return setup short signed sizeof static string ' +
     'struct switch template this throw true try typedef typeid typename union unsigned using virtual void volatile ' +
-    'while word xor y0 y1 yn delaymicroseconds tone notone interrupts'
+    'while word xor y0 y1 yn delaymicroseconds tone notone interrupts blkrandom blkseed int8_t uint8_t int32_t uint32_t int16_t uint16_t size_t'
   ).split(' '),
 );
 
@@ -111,8 +124,15 @@ export function childLists(s: Stmt): Array<{ branch: 'then' | 'else' | 'body'; l
     if (s.else) out.push({ branch: 'else', list: s.else });
     return out;
   }
-  if (s.kind === 'repeat' || s.kind === 'while') return [{ branch: 'body', list: s.body }];
+  if (s.kind === 'repeat' || s.kind === 'while' || s.kind === 'for') return [{ branch: 'body', list: s.body }];
   return [];
+}
+
+/** The values directly inside a value. */
+export function exprChildren(e: Expr): Expr[] {
+  if (e.kind === 'math' || e.kind === 'compare' || e.kind === 'logic') return [e.left, e.right];
+  if (e.kind === 'not') return [e.arg];
+  return e.kind === 'call' ? e.args : [];
 }
 
 export function emptyProgram(): Program {

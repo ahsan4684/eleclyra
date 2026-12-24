@@ -14,7 +14,9 @@ const SHELL = BASE;
 const ASSETS = BASE + 'assets/';
 const MANIFEST_KEY = BASE + '__precache.json';
 const NETWORK_TIMEOUT_MS = 4000;
-const EXTRA = ['manifest.webmanifest', 'favicon.svg', 'icon-192.png', 'icon-512.png'].map((f) => BASE + f);
+/** Unhashed files are revalidated with the server: GitHub Pages lets the browser reuse them for 10 minutes. */
+const FRESH = { cache: 'no-cache' };
+const EXTRA = ['manifest.webmanifest', 'favicon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png'].map((f) => BASE + f);
 /** Hashed build files as they are written inside index.html, scripts and stylesheets. */
 const ASSET_REF = /(?:\/assets\/|\bassets\/|\.\/)([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|wasm|ttf|woff2?))/g;
 
@@ -53,7 +55,16 @@ async function precache(html) {
     }
   };
   while (queue.length > 0) await Promise.all(queue.splice(0, 6).map(visit));
-  await Promise.all(EXTRA.map((url) => cache.add(url).catch(() => undefined)));
+  await Promise.all(
+    EXTRA.map(async (url) => {
+      try {
+        const res = await fetch(url, FRESH);
+        if (storable(res) && !isHtml(res)) await cache.put(url, res);
+      } catch {
+        // an icon that fails to download does not stop offline support
+      }
+    }),
+  );
   if (complete) await prune(cache, [...seen]);
 }
 
@@ -74,7 +85,7 @@ async function prune(cache, current) {
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
-      const res = await fetch(SHELL, { cache: 'no-cache' });
+      const res = await fetch(SHELL, FRESH);
       if (!storable(res) || !isHtml(res)) throw new Error('app page not available');
       const cache = await caches.open(CACHE);
       await cache.put(SHELL, res.clone());
@@ -99,7 +110,7 @@ async function page(event, url) {
   const cache = await caches.open(CACHE);
   const isShell = url.pathname === SHELL || url.pathname === BASE + 'index.html';
   const network = (async () => {
-    const res = await fetch(event.request);
+    const res = await fetch(event.request, FRESH);
     if (isShell && storable(res) && isHtml(res)) {
       const old = await cache.match(SHELL, { ignoreVary: true });
       const oldText = old ? await old.text() : null;
@@ -141,7 +152,7 @@ async function asset(request) {
 async function other(request) {
   const cache = await caches.open(CACHE);
   try {
-    const res = await fetch(request);
+    const res = await fetch(request, FRESH);
     if (storable(res) && !isHtml(res)) await cache.put(request.url, res.clone()).catch(() => undefined);
     return res;
   } catch (err) {

@@ -1,4 +1,4 @@
-/** The four analysis tabs. Each reads the circuit it is given, runs a job in the worker and shows the result. */
+/** The analysis tabs. Each reads the circuit it is given, runs a job in the worker and shows the result. */
 import { useState } from 'react';
 import type { CircuitDocument } from '../engine/types.ts';
 import { isStimulusType, type AcResult } from './ac.ts';
@@ -27,7 +27,9 @@ function pick<T>(chosen: T | null, options: T[], fallback: T | undefined): T | u
 function defaultOutput({ doc, prepared, nets }: TabProps): number | undefined {
   const key = doc.probes.filter((p) => p.enabled && p.targetKey)[1]?.targetKey;
   const node = key ? prepared.netlist.pinToNode[key] : undefined;
-  return nets.some((n) => n.node === node) ? node : nets[nets.length - 1]?.node;
+  if (nets.some((n) => n.node === node)) return node;
+  // A net joining several pins, not a loose pin such as an unused meter jack
+  return ([...nets].reverse().find((n) => n.label.includes(', ')) ?? nets[nets.length - 1])?.node;
 }
 
 function NetSelect({ nets, value, onChange }: { nets: NetInfo[]; value: number | undefined; onChange: (node: number) => void }) {
@@ -500,6 +502,46 @@ export function FftTab(props: TabProps) {
       />
       <Notices error={job.error} warnings={job.result?.warnings} stale={job.result !== null && job.doc !== doc} />
       {job.result && <FftView r={job.result} name={doc.name} />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+export function ToleranceTab({ doc }: TabProps) {
+  const job = useAnalysisJob<'tolerance'>();
+  const r = job.result;
+  const [percent, setPercent] = useState('5');
+  const [runs, setRuns] = useState('200');
+  const exportCsv = () =>
+    r &&
+    downloadCsv(
+      `${safeName(doc.name)}-tolerance.csv`,
+      toCsv(
+        ['net', 'nominal_V', 'min_V', 'mean_V', 'max_V', 'std_dev_V'],
+        r.nets.map((n) => [n.name, n.nominal, n.min, n.mean, n.max, n.stdDev]),
+      ),
+    );
+  return (
+    <div className="space-y-3">
+      <p className="text-slate-400">Solves the DC point many times with every resistor off by a random amount within its tolerance.</p>
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label="Resistor tolerance (±%)">
+          <input className={`${inputClass} w-24`} value={percent} onChange={(e) => setPercent(e.target.value)} />
+        </Field>
+        <Field label="Runs (max 2000)">
+          <input className={`${inputClass} w-24`} value={runs} onChange={(e) => setRuns(e.target.value)} />
+        </Field>
+        <RunBar {...job} onRun={() => job.run({ kind: 'tolerance', request: { doc, percent: parseSI(percent), runs: parseSI(runs) } })} onCancel={job.cancel} />
+        {r && <CsvButton onClick={exportCsv} />}
+      </div>
+      <Notices error={job.error} warnings={r?.warnings} stale={r !== null && job.doc !== doc} />
+      {r && (
+        <DataTable
+          head={['Net', 'Nominal', 'Lowest', 'Mean', 'Highest', 'Std. deviation']}
+          rows={r.nets.map((n) => [n.name, ...[n.nominal, n.min, n.mean, n.max, n.stdDev < 1e-9 ? 0 : n.stdDev].map((v) => formatSI(v, 'V'))])}
+        />
+      )}
     </div>
   );
 }

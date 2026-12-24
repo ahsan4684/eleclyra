@@ -53,6 +53,8 @@ export class DebugSession implements McuDebugHook {
   reason: DebugState['reason'] = null;
   mcu: McuInstance | null = null;
   program: DebugProgram | null = null;
+  /** The last sketch seen, kept across a failed compile */
+  private source: string | null = null;
   private info: Analysis = { stmts: new Map(), fns: [], userEnd: Infinity };
   private bpAddrs = new Set<number>();
   private bound: DebugState['breakpoints'] = [];
@@ -80,10 +82,27 @@ export class DebugSession implements McuDebugHook {
     this.mcu = mcu;
     if (changed) {
       this.program = mcu?.debugProgram ?? null;
+      if (this.program) this.follow(this.program.source);
       this.info = this.program ? analyzeProgram(this.program) : { stmts: new Map(), fns: [], userEnd: Infinity };
       this.bind();
     }
     if (mcu) mcu.debugHook = this.program && (this.bpAddrs.size > 0 || this.mode || this.held) ? this : null;
+  }
+
+  /**
+   * Another sketch was flashed: each breakpoint moves with its line of code, and goes away with it.
+   * Otherwise a leftover one silently stops an unrelated sketch.
+   */
+  private follow(source: string): void {
+    const old = this.source?.split('\n').map((l) => l.trim());
+    this.source = source;
+    if (!old) return;
+    const next = source.split('\n').map((l) => l.trim());
+    const moved = this.lines.flatMap((line) => {
+      const same = next.flatMap((text, i) => (text === old[line - 1] ? [i + 1] : []));
+      return same.sort((a, b) => Math.abs(a - line) - Math.abs(b - line)).slice(0, 1);
+    });
+    this.lines = [...new Set(moved)].sort((a, b) => a - b);
   }
 
   setBreakpoints(lines: number[]): void {
@@ -175,7 +194,7 @@ export class DebugSession implements McuDebugHook {
       if (this.mode) {
         const pc = mcu.readPc();
         this.startLine = this.lineAt(pc);
-        this.startFrame = this.frameId();
+        this.startFrame = this.program.mode === 'c' && pc >= this.info.userEnd ? this.userFrame().fp : this.frameId();
         this.visited = new Set([pc]);
         const here = this.program.codeLines.find((c) => c.addr === pc);
         const text = here ? (this.program.asm.split(/\r?\n/)[here.line - 1] ?? '') : '';
@@ -195,10 +214,24 @@ export class DebugSession implements McuDebugHook {
     return [...this.info.fns].reverse().find((f) => f.start <= pc);
   }
 
+  /**
+   * Where the user's code is. Inside delay(), digitalWrite() ... that is the caller (runtime routines keep ra);
+   * deeper in the built-in library (Serial input, Wire) it is found by following the frame pointers out.
+   */
+  private userFrame(): { pc: number; fp: number } {
+    const mcu = this.mcu!;
+    let pc = mcu.readPc();
+    let fp = mcu.readReg(S0) >>> 0;
+    if (pc >= this.info.userEnd) pc = (mcu.readReg(1) >>> 0) - 4;
+    for (let i = 0; i < 16 && pc >= this.info.userEnd; i++) {
+      pc = (mcu.readRam(fp - 4) >>> 0) - 4;
+      fp = mcu.readRam(fp - 8) >>> 0;
+    }
+    return { pc, fp };
+  }
+
   private lineAt(pc: number): number | null {
-    let at = pc;
-    // inside delay(), digitalWrite() ...: report the calling line (runtime routines keep ra)
-    if (at >= this.info.userEnd) at = (this.mcu!.readReg(1) >>> 0) - 4;
+    const at = pc >= this.info.userEnd ? this.userFrame().pc : pc;
     const floor = this.fnAt(at)?.start ?? 0;
     let best = -1;
     let line: number | null = null;
@@ -214,9 +247,7 @@ export class DebugSession implements McuDebugHook {
   private stack(): Array<{ name: string; line: number | null; fp: number | null; pc: number }> {
     const mcu = this.mcu!;
     const out: Array<{ name: string; line: number | null; fp: number | null; pc: number }> = [];
-    let pc = mcu.readPc();
-    let fp = mcu.readReg(S0) >>> 0;
-    if (pc >= this.info.userEnd) pc = (mcu.readReg(1) >>> 0) - 4;
+    let { pc, fp } = this.userFrame();
     while (out.length < 16) {
       const fn = this.fnAt(pc);
       if (!fn) break;
@@ -241,12 +272,21 @@ export class DebugSession implements McuDebugHook {
     return s;
   }
 
+  /** Only plain `char` arrays are byte-packed (every other type takes one word per element) */
+  private packed(name: string, addr: number, words: number): Pick<DebugVar, 'values' | 'text'> | null {
+    const type = new RegExp(`(?<!unsigned\\s|signed\\s)\\bchar\\b[^;(){}=]*?\\b${name}\\s*\\[\\s*(\\d*)`).exec(this.program!.source);
+    if (!type) return null;
+    const count = Math.min(Number(type[1]) || words * 4, 64);
+    return { values: Array.from({ length: count }, (_, i) => this.mcu!.readRam(addr + i, 1)), text: this.readString(addr) };
+  }
+
   private variable(name: string, addr: number, size: number, isArray: boolean, isString: boolean, set: boolean, kind: { isFloat?: boolean; isStringObject?: boolean } = {}): DebugVar {
     const values = Array.from({ length: Math.min(size, 32) }, (_, i) => this.mcu!.readRam(addr + i * 4));
     let text = !set || !isString ? undefined : values.map((v) => this.readString(v)).join(isArray ? ' | ' : '');
     if (set && kind.isStringObject) text = this.readString(addr);
     if (set && kind.isFloat) text = values.map((v) => String(Number(new Float32Array(new Int32Array([v]).buffer)[0]!.toPrecision(7)))).join(', ');
-    return { name, values, isArray, text, set, ...(kind.isFloat ? { numeric: true } : {}) };
+    const narrow = set && isArray && !isString && !kind.isFloat && !kind.isStringObject ? this.packed(name, addr, size) : null;
+    return { name, values, isArray, text, set, ...narrow, ...(kind.isFloat ? { numeric: true } : {}) };
   }
 
   snapshot(): DebugState {
@@ -265,7 +305,7 @@ export class DebugSession implements McuDebugHook {
       componentId: this.componentId,
       status: this.halted ? 'halted' : this.held ? 'paused' : 'running',
       reason: this.reason,
-      line: ok ? this.lineAt(mcu.readPc()) : null,
+      line: ok ? (top ? top.line : this.lineAt(mcu.readPc())) : null,
       pc: ok ? mcu.readPc() : 0,
       breakpoints: this.bound,
       stack: stack.map(({ name, line }) => ({ name, line })),
@@ -276,7 +316,7 @@ export class DebugSession implements McuDebugHook {
             )
           : [],
       globals: ok
-        ? (this.program!.c?.globals ?? []).map((g) =>
+        ? (this.program!.c?.globals ?? []).filter((g) => !g.name.startsWith('__')).map((g) =>
             this.variable(g.name, this.program!.labels.get(`_g_${g.name}`) ?? 0, g.size, g.isArray, g.isString, true, g),
           )
         : [],

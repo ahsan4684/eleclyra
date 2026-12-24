@@ -23,7 +23,7 @@ export const TOUR_STEPS: TourStep[] = [
   { title: '2D and 3D', text: 'Switch between the schematic and the 3D board.', selector: '[aria-label="View mode"]' },
   {
     title: 'Save your work',
-    text: 'The board is not saved automatically. Use Files before you close the page.',
+    text: 'The board is autosaved in this browser. Use Files to keep a copy you care about.',
     selector: 'button[title^="Files:"]',
   },
   { title: 'More tools', text: 'Analysis, sharing, the workbench and help live here.', selector: '[data-testid="more-menu"]' },

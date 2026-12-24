@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect as baseExpect, test, type Page } from '@playwright/test';
 import { COMPONENT_CATALOG } from '../../src/engine/catalog.ts';
 import { BUILTIN_DEVICE_DEFS } from '../../src/engine/builtinDevices.ts';
 
@@ -10,6 +10,11 @@ interface Debug3D {
   project: (wx: number, wy: number, h?: number) => { x: number; y: number };
   unproject: (clientX: number, clientY: number) => { x: number; y: number } | null;
 }
+
+// Software WebGL (SwiftShader) renders on the CPU: the first 3D test alone takes ~50s on an idle machine (cold
+// shader compile) and blocks the main thread for seconds, so a loaded machine needs far more than the defaults.
+const expect = baseExpect.configure({ timeout: 30_000 });
+const SCENE_TIMEOUT = 120_000;
 
 declare global {
   interface Window {
@@ -42,7 +47,9 @@ async function boot(page: Page, preset?: string) {
 
 async function enter3D(page: Page) {
   await page.getByTestId('view-3d').click();
-  await page.waitForFunction(() => window.__ELECLYRA_3D__?.ready === true, undefined, { timeout: 60_000 });
+  await page.waitForFunction(() => window.__ELECLYRA_3D__?.ready === true, undefined, {
+    timeout: SCENE_TIMEOUT,
+  });
 }
 
 /**
@@ -86,8 +93,8 @@ const state = (page: Page) =>
   );
 
 test.describe('3D view & Register Inspector', () => {
-  // WebGL scenes with ~140 parts under software rendering need more than the default 20s budget
-  test.beforeEach(() => test.setTimeout(75_000));
+  // generous on purpose: only a hung scene should hit this (see SCENE_TIMEOUT)
+  test.describe.configure({ timeout: 240_000 });
 
   test('2D/3D switch: toolbar, keyboard shortcuts, 2D loop pauses, state survives the round-trip', async ({ page }) => {
     const errors = await boot(page, 'avr-led-pwm-demo');
@@ -145,7 +152,7 @@ test.describe('3D view & Register Inspector', () => {
     await expect.poll(async () => (await state(page)).components.length).toBe(n);
 
     await enter3D(page);
-    await page.waitForFunction((count) => window.__ELECLYRA_3D__?.components === count, n, { timeout: 60_000 });
+    await page.waitForFunction((count) => window.__ELECLYRA_3D__?.components === count, n, { timeout: SCENE_TIMEOUT });
     const kinds = await page.evaluate(() => window.__ELECLYRA_3D__!.kinds);
     expect(Object.keys(kinds)).toHaveLength(n);
     // Named parts resolve to purpose-built models (not just the generic archetype)
@@ -206,7 +213,7 @@ test.describe('3D view & Register Inspector', () => {
     const before = Boolean(sw.props.closed);
     // With the sim worker running the scene renders slowly: wait until the 3D scene has really committed the
     // new part before clicking it (the debug hook only lists parts the scene has rendered).
-    await page.waitForFunction((id) => window.__ELECLYRA_3D__?.kinds[id] !== undefined, sw.id, { timeout: 15_000 });
+    await page.waitForFunction((id) => window.__ELECLYRA_3D__?.kinds[id] !== undefined, sw.id, { timeout: 45_000 });
     // click the switch body in 3D → toggles `closed`
     const sp = await page.evaluate(([x, y]) => window.__ELECLYRA_3D__!.project(x!, y!, 0.3), [sw.x, sw.y]);
     await page.mouse.click(sp.x, sp.y);
@@ -250,7 +257,7 @@ test.describe('3D view & Register Inspector', () => {
     await page.waitForFunction(
       (ids) => ids.every((id) => window.__ELECLYRA_3D__?.kinds[id] !== undefined),
       [tmp.id, spk.id, cr.id],
-      { timeout: 10_000 },
+      { timeout: 45_000 },
     );
     const kinds = await page.evaluate(() => window.__ELECLYRA_3D__!.kinds);
     expect(kinds[tmp.id]).toBe('to92');

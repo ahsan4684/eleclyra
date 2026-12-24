@@ -10,12 +10,14 @@ import { DmmPanel } from './DmmPanel.tsx';
 
 /** Keeps what is typed as text until Enter or leaving the field, so "-5", "0.5" or "4e3" can be entered */
 function NumberField({
+  label,
   value,
   min,
   max,
   step,
   onCommit,
 }: {
+  label?: string;
   value: number;
   min?: number;
   max?: number;
@@ -33,6 +35,7 @@ function NumberField({
   return (
     <input
       type="number"
+      aria-label={label}
       value={draft ?? value}
       min={min}
       max={max}
@@ -156,6 +159,7 @@ export function PropertyInspector() {
                       {schema.kind === 'number' && (
                         <NumberField
                           key={`${selectedComp.id}:${schema.key}`}
+                          label={schema.label}
                           value={Number(val ?? 0)}
                           min={schema.min}
                           max={schema.max}
@@ -168,6 +172,7 @@ export function PropertyInspector() {
                         <div className="flex items-center gap-2">
                           <input
                             type="range"
+                            aria-label={schema.label}
                             value={Number(val ?? 0.5)}
                             min={schema.min ?? 0}
                             max={schema.max ?? 1}
@@ -185,6 +190,7 @@ export function PropertyInspector() {
 
                       {schema.kind === 'select' && (
                         <select
+                          aria-label={schema.label}
                           value={String(val ?? schema.options?.[0]?.value ?? '')}
                           onChange={(e) =>
                             updateComponentProp(selectedComp.id, schema.key, e.target.value)
@@ -201,6 +207,7 @@ export function PropertyInspector() {
 
                       {schema.kind === 'code' && (
                         <textarea
+                          aria-label={schema.label}
                           value={String(val ?? '')}
                           rows={schema.key.toLowerCase().includes('text') ? 2 : 1}
                           spellCheck={false}
@@ -306,14 +313,16 @@ export function PropertyInspector() {
                   {def.pins.map((pin, idx) => {
                     const node = sim?.pinToNode[`${selectedComp.id}:${pin.id}`];
                     const v = node !== undefined ? (sim?.nodeVoltages[node] ?? 0) : 0;
-                    const cur = tel.pinCurrents[idx] ?? 0;
+                    const raw = tel.pinCurrents[idx] ?? 0;
+                    // Under 1 nA is solver leakage, not a current worth reading.
+                    const cur = Math.abs(raw) < 1e-9 ? 0 : raw;
                     return (
                       <div
                         key={pin.id}
                         className="flex items-center justify-between rounded bg-slate-950/60 px-2 py-0.5"
                       >
                         <span className="text-slate-400">{pin.label}</span>
-                        <span className="text-slate-200">{v.toFixed(2)} V</span>
+                        <span className="text-slate-200">{(Math.abs(v) < 0.005 ? 0 : v).toFixed(2)} V</span>
                         <span className="text-cyan-300">{formatEng(cur, 'A')}</span>
                       </div>
                     );

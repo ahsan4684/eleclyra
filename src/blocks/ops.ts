@@ -66,7 +66,7 @@ function mapChildren(s: Stmt, target: ListKey, fn: (l: Stmt[]) => Stmt[]): Stmt 
     const els = s.else ? mapList(s.else, `${s.id}:else`, target, fn) : null;
     return then === s.then && els === s.else ? s : { ...s, then, else: els };
   }
-  if (s.kind === 'repeat' || s.kind === 'while') {
+  if (s.kind === 'repeat' || s.kind === 'while' || s.kind === 'for') {
     const body = mapList(s.body, `${s.id}:body`, target, fn);
     return body === s.body ? s : { ...s, body };
   }
@@ -163,7 +163,7 @@ export function cloneStmt(s: Stmt): Stmt {
   if (copy.kind === 'if') {
     copy.then = copy.then.map(cloneStmt);
     copy.else = copy.else ? copy.else.map(cloneStmt) : null;
-  } else if (copy.kind === 'repeat' || copy.kind === 'while') {
+  } else if (copy.kind === 'repeat' || copy.kind === 'while' || copy.kind === 'for') {
     copy.body = copy.body.map(cloneStmt);
   }
   return copy;

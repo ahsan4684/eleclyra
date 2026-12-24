@@ -31,6 +31,7 @@ import { compileNetlist } from '../engine/netlist.ts';
 import { PRESET_CIRCUITS } from '../engine/presets.ts';
 import { clockHz } from '../engine/clockFreq.ts';
 import { FilesModal } from './FilesModal.tsx';
+import { downloadBlob, exportFileName } from '../export/download.ts';
 import { useMediaQuery } from './useMediaQuery.ts';
 import { useCircuitStore } from '../store/circuitStore.ts';
 import { useBenchStore } from '../workbench/benchStore.ts';
@@ -62,6 +63,7 @@ const ICON_BTN = 'rounded-md p-1.5 text-slate-300 transition hover:bg-slate-800'
 export function TopToolbar({ onOpenShortcuts, onOpenBreadboard, getCamera, setCamera }: TopToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [tool, setTool] = useState<'analysis' | 'share' | 'netlist' | null>(null);
@@ -111,8 +113,12 @@ export function TopToolbar({ onOpenShortcuts, onOpenBreadboard, getCamera, setCa
       if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpen(false);
+      if (e.key !== 'Escape') return;
+      setMenuOpen(false);
+      menuButtonRef.current?.focus();
     };
+    // Move focus into the menu when it opens
+    menuRef.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
     window.addEventListener('pointerdown', onPointer, true);
     window.addEventListener('keydown', onKey);
     return () => {
@@ -126,13 +132,7 @@ export function TopToolbar({ onOpenShortcuts, onOpenBreadboard, getCamera, setCa
     return JSON.stringify(serializeCircuitFile(document, netlist, getCamera()), null, 2);
   };
   const handleExport = () => {
-    const blob = new Blob([currentJson()], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = window.document.createElement('a');
-    a.href = url;
-    a.download = `${document.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.circuit.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(exportFileName(document.name, '.circuit.json'), new Blob([currentJson()], { type: 'application/json' }));
   };
   const openJson = (txt: string) => {
     const parsed = parseCircuitFile(txt);
@@ -150,15 +150,16 @@ export function TopToolbar({ onOpenShortcuts, onOpenBreadboard, getCamera, setCa
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || file.size > LIMITS.maxFileBytes) return;
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > LIMITS.maxFileBytes) return window.alert(`${file.name} is too large to import.`);
     file.text().then((txt) => {
       try {
         openJson(txt);
-      } catch {
-        // Ignore malformed JSON
+      } catch (err) {
+        window.alert(`Could not import ${file.name}: ${err instanceof Error ? err.message : 'not a circuit file'}`);
       }
     });
-    e.target.value = '';
   };
 
   const formatSimTime = (t: number): string => {
@@ -207,10 +208,10 @@ export function TopToolbar({ onOpenShortcuts, onOpenBreadboard, getCamera, setCa
 
   const stepReset = (
     <>
-      <button type="button" onClick={stepOnce} title="Single Simulation Step" className={`${ICON_BTN} hover:text-cyan-300`}>
+      <button type="button" onClick={stepOnce} title="Single Simulation Step" aria-label="Single Simulation Step" className={`${ICON_BTN} hover:text-cyan-300`}>
         <SkipForward className="h-3.5 w-3.5" />
       </button>
-      <button type="button" onClick={resetSim} title="Reset Simulation Time & State" className={`${ICON_BTN} hover:text-amber-300`}>
+      <button type="button" onClick={resetSim} title="Reset Simulation Time & State" aria-label="Reset Simulation Time & State" className={`${ICON_BTN} hover:text-amber-300`}>
         <RotateCcw className="h-3.5 w-3.5" />
       </button>
     </>
@@ -431,6 +432,7 @@ export function TopToolbar({ onOpenShortcuts, onOpenBreadboard, getCamera, setCa
 
         <div ref={menuRef} className="relative">
           <button
+            ref={menuButtonRef}
             type="button"
             onClick={() => setMenuOpen((o) => !o)}
             title="More tools"

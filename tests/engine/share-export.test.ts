@@ -134,6 +134,13 @@ describe('shared circuit safety', () => {
     expect(out.customIcs!.outer!.subcircuit!.components[0]!.props.customIcId).toBe('chip_shared');
   });
 
+  it('checks the entry key too, not only the id written inside the chip', () => {
+    const spoof = doc([], { customIcs: { mine: scriptIc('other', evil) } });
+    const out = protectLocalIcs(spoof, [scriptIc('mine', 'function onTick() {}')]);
+    expect(Object.keys(out.customIcs!)).toEqual(['mine_shared']);
+    expect(out.customIcs!.mine_shared!.id).toBe('mine_shared');
+  });
+
   it('reuses the local chip id when it is the same chip', () => {
     const out = protectLocalIcs(hostile, [{ ...scriptIc('chip', evil), createdAt: '2020-01-01' }]);
     expect(Object.keys(out.customIcs!).sort()).toEqual(['chip', 'outer']);

@@ -7,6 +7,8 @@ import { buildModel } from './model.ts';
 import { checkGround, checkOpenPins, checkSourceConflicts, checkSupplies, type Report } from './powerChecks.ts';
 import {
   checkCapacitors,
+  checkFlyback,
+  checkPinLimits,
   checkFloatingInputs,
   checkI2cAddresses,
   checkI2cPullups,
@@ -24,6 +26,8 @@ const CHECKS = [
   checkOutputs,
   checkLeds,
   checkCapacitors,
+  checkFlyback,
+  checkPinLimits,
   checkI2cAddresses,
   checkI2cPullups,
   checkGround,

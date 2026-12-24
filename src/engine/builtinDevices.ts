@@ -38,6 +38,24 @@ function mcuBoardDef(opts: {
   });
 }
 
+/** Adds pins in free slots of a package, so the older pins stay put and saved wires stay attached. */
+function withPins<T extends ComponentDefinition>(def: T, extra: Array<[...PinSpec, side: -1 | 1, dy: number]>): T {
+  const added = extra.map(([id, label, domain, direction, side, dy]) => ({ id, label, domain, direction, dx: (side * def.width) / 2, dy }));
+  return { ...def, pins: [...def.pins, ...added] };
+}
+
+/**
+ * IOREF goes under the last left-hand pin instead of into the pinout table: the table is centred on its
+ * length, so inserting a row there would move every pin that saved wires already end on.
+ */
+function withIoref<T extends ComponentDefinition>(def: T): T {
+  const left = def.pins.filter((p) => p.dx < 0);
+  const last = left[left.length - 1]!;
+  const dy = last.dy + 20;
+  const height = Math.max(def.height, Math.ceil((dy * 2 + 20) / 40) * 40);
+  return { ...def, height, pins: [...def.pins, { id: 'ioref', label: 'IOREF', dx: last.dx, dy, domain: 'analog', direction: 'bidir' }] };
+}
+
 const PULLUP_PROP: PropSchema = { key: 'onboardPullup', label: 'On-board Pull-ups', kind: 'boolean' };
 const i2cPins: PinSpec[] = [
   ['scl', 'SCL', 'digital', 'in'],
@@ -429,7 +447,7 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     description: 'Wemos/LOLIN D1 mini 3.3 V ESP8266 board (D0..D8, A0, TX/RX). Wi-Fi is not simulated.',
     defaultClockHz: 1_500_000,
   }),
-  mcuBoardDef({
+  withIoref(mcuBoardDef({
     id: 'arduino_mega',
     archetype: 'mcu_avr',
     mcuArch: 'avr_mega',
@@ -437,7 +455,7 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     shortName: 'MEGA2560',
     description: 'Extended Arduino Mega 2560 microcontroller board running avr8js AVR core.',
     defaultClockHz: 16_000_000,
-  }),
+  })),
   mcuBoardDef({
     id: 'arduino_leonardo',
     archetype: 'mcu_avr',
@@ -1029,7 +1047,7 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     ],
     rightPins: [['out', 'VOUT', 'power', 'out']],
   }),
-  buildDipPackage({
+  withPins(buildDipPackage({
     id: 'ne556',
     archetype: 'timer_555',
     name: 'NE556 Dual Precision Timer (DIP-14)',
@@ -1053,7 +1071,10 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
       ['rst2', '2RST', 'digital', 'in'],
       ['out2', '2OUT', 'mixed', 'out'],
     ],
-  }),
+  }), [
+    ['ctrl1', '1CTRL', 'analog', 'bidir', -1, 0],
+    ['ctrl2', '2CTRL', 'analog', 'bidir', 1, 0],
+  ]),
   buildDipPackage({
     id: 'ads1115',
     archetype: 'adc_ic',
@@ -1133,7 +1154,7 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
   ...PROTOCOL_PART_DEFS,
 
   // ==================== 74xx & 40xx DIGITAL LOGIC ====================
-  buildDipPackage({
+  withPins(buildDipPackage({
     id: 'ic_74hc595',
     archetype: 'counter4',
     name: '74HC595 8-Bit Shift Register',
@@ -1160,7 +1181,9 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
       ['q6', 'Q6', 'digital', 'out'],
       ['q7', 'Q7', 'digital', 'out'],
     ],
-  }),
+  }), [
+    ['q7s', "Q7'", 'digital', 'out', 1, 0],
+  ]),
   buildDipPackage({
     id: 'ic_74hc165',
     archetype: 'counter4',
@@ -1312,7 +1335,7 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     ],
     defaultProps: { pinoutRev: 2 },
   }),
-  buildDipPackage({
+  withPins(buildDipPackage({
     id: 'ic_cd4026',
     archetype: 'counter4',
     name: 'CD4026 Decade Counter + 7-Seg Decoder',
@@ -1335,7 +1358,10 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
       ['g', 'g', 'digital', 'out'],
       ['co', 'CO', 'digital', 'out'],
     ],
-  }),
+  }), [
+    ['deo', 'DEO', 'digital', 'out', -1, 0],
+    ['ucs', 'UCS', 'digital', 'out', 1, 0],
+  ]),
 
   // ---- Analog sensors & amplifiers with real transfer functions ----
   buildDipPackage({

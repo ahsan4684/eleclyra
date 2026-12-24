@@ -31,10 +31,14 @@ import {
 import { sourceDeviceBranches, sourceDeviceTelemetry, stampSourceDevice } from '../sources/stamp.ts';
 
 /** Supply voltage of a development-board power header pin (`3v3`, `3v32`, `5v` …), or null for other pins */
+const railVoltages = new Map<string, number | null>();
 function boardRailVoltage(pinId: string): number | null {
-  if (/^3v3\d*$/.test(pinId)) return 3.3;
-  if (/^5v\d*$/.test(pinId)) return 5.0;
-  return null;
+  let v = railVoltages.get(pinId);
+  if (v === undefined) {
+    v = /^3v3\d*$/.test(pinId) ? 3.3 : /^5v\d*$/.test(pinId) ? 5.0 : null;
+    railVoltages.set(pinId, v);
+  }
+  return v;
 }
 
 export interface MixedSignalDriver {
@@ -84,6 +88,7 @@ export class MnaSolver {
   private bjtPrevVbc = this.pState.bjtPrevVbc;
   private diodePrevVd = this.pState.diodePrevVd;
   private relayState = new Map<string, boolean>();
+  private pinCaches = new WeakMap<CompiledNetlist['pinToNode'], Map<string, Map<string, number>>>();
 
   resetState(): void {
     this.prevVoltages.fill(0);
@@ -131,9 +136,12 @@ export class MnaSolver {
       this.prevVoltages = next;
     }
 
-    // Trapezoidal only for linear sine-driven circuits; switching edges would make it ring
+    // Trapezoidal only for linear sine-driven or LC circuits (backward Euler damps resonance);
+    // switching edges would make it ring
     this.pState.trapz =
-      components.some((c) => c.type === 'func_gen' && (c.props.waveform ?? 'sine') === 'sine') &&
+      (components.some((c) => c.type === 'func_gen')
+        ? components.every((c) => c.type !== 'func_gen' || (c.props.waveform ?? 'sine') === 'sine')
+        : components.some((c) => c.type === 'inductor') && components.some((c) => c.type === 'capacitor')) &&
       components.every((c) => !c.props.deviceId && TRAPZ_SAFE.has(c.type));
 
     const xPrev = new Float64Array(totalDim);
@@ -162,8 +170,25 @@ export class MnaSolver {
 
     // Helper: map 1-based node (or 0 for GND) to matrix index (-1 for GND)
     const matIdx = (node: number): number => node - 1;
-    const getPinNode = (compId: string, pinId: string): number =>
-      netlist.pinToNode[`${compId}:${pinId}`] ?? 0;
+    // Looked up many times per step: cached per netlist to avoid building `comp:pin` strings each time
+    let pinCache = this.pinCaches.get(netlist.pinToNode);
+    if (!pinCache) {
+      pinCache = new Map();
+      this.pinCaches.set(netlist.pinToNode, pinCache);
+    }
+    const getPinNode = (compId: string, pinId: string): number => {
+      let pins = pinCache.get(compId);
+      if (!pins) {
+        pins = new Map();
+        pinCache.set(compId, pins);
+      }
+      let node = pins.get(pinId);
+      if (node === undefined) {
+        node = netlist.pinToNode[`${compId}:${pinId}`] ?? 0;
+        pins.set(pinId, node);
+      }
+      return node;
+    };
 
     const maxNewtonIters = 56;
     let converged = false;

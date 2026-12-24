@@ -1,7 +1,7 @@
 import { DEFAULT_FPGA_VERILOG, DEFAULT_MCU_C_CODE } from './catalog.ts';
 import { FPGA_SPI_SLAVE_VERILOG } from './fpga/verilog.ts';
 import { buildDefaultAvrBlinkPwmHex } from './mcu/avrInstance.ts';
-import { PROTOCOL_SENSOR_PRESETS } from './protocolPresets.ts';
+import { LANGUAGE_DEMO_PRESETS, PROTOCOL_SENSOR_PRESETS } from './protocolPresets.ts';
 import type { CircuitDocument, ProbeChannel } from './types.ts';
 
 export const DEFAULT_PROBE_COLORS = ['#00f0ff', '#f43f5e', '#10b981', '#f59e0b'] as const;
@@ -992,6 +992,7 @@ export const PRESET_CIRCUITS: PresetDefinition[] = [
   },
   // Real I2C / SPI / 1-Wire target labs (engine/protocol), wired by the deterministic auto-router
   ...PROTOCOL_SENSOR_PRESETS,
+  ...LANGUAGE_DEMO_PRESETS,
 ];
 
 export interface FeaturedDemoEntry {
@@ -1037,10 +1038,66 @@ export const FEATURED_DEMOS: FeaturedDemoEntry[] = [
   },
   {
     id: 'opamp-oscillator-demo',
-    title: 'Analog RC Oscillator & Op-Amp Amplifier',
+    title: 'Analog RC Filter & Op-Amp Amplifier',
     badge: 'MNA Analog AC',
     summary:
       '60Hz sine source cascading through a 2-stage RC phase-shift network and a 5.7x non-inverting Op-Amp amplifier showing multi-channel sinusoidal waves.',
+    instrumentLabel: 'Oscilloscope',
+  },
+  {
+    id: 'micropython-blink',
+    title: 'MicroPython Blink',
+    badge: 'MicroPython',
+    summary:
+      'A MicroPython program blinks an LED and prints a running count to the serial monitor.',
+    instrumentLabel: 'Oscilloscope',
+  },
+  {
+    id: 'wire-lcd-hello',
+    title: 'I2C LCD with Wire',
+    badge: 'Wire · LCD',
+    summary:
+      'An Arduino sketch writes text and a counter to a 16x2 LCD over I2C.',
+    instrumentLabel: 'Logic Analyzer',
+  },
+  {
+    id: 'serial-input-led',
+    title: 'Serial Input LED Switch',
+    badge: 'Serial input',
+    summary:
+      'Type 1 or 0 in the serial monitor to switch an LED and read the reply.',
+    instrumentLabel: 'Oscilloscope',
+  },
+  {
+    id: 'python-class-blink',
+    title: 'Python Class Blinkers',
+    badge: 'Python class',
+    summary:
+      'Two objects of one class blink two LEDs at different rates.',
+    instrumentLabel: 'Oscilloscope',
+  },
+  {
+    id: 'water-level-alarm',
+    title: 'Water Level Alarm',
+    badge: 'Sensor module',
+    summary:
+      'An Arduino reads a water sensor and lights an alarm LED.',
+    instrumentLabel: 'Oscilloscope',
+  },
+  {
+    id: 'fpga-display-ticks',
+    title: 'FPGA $display Ticker',
+    badge: 'Verilog',
+    summary:
+      'Verilog blinks an LED and prints each tick with $display.',
+    instrumentLabel: 'Oscilloscope',
+  },
+  {
+    id: 'cd4060-blinker',
+    title: 'CD4060 Oscillator Blinker',
+    badge: 'CD4060',
+    summary:
+      'One counter chip blinks two LEDs from its own oscillator.',
     instrumentLabel: 'Oscilloscope',
   },
 ];

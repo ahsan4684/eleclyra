@@ -4,12 +4,15 @@ import {
   BLOCK_LIMITS,
   clampInt,
   COMPARE_OPS,
+  exprChildren,
+  FUNCTIONS,
   LOGIC_OPS,
   MATH_OPS,
   num,
   type CompareOp,
   type Expr,
   type ExprKind,
+  type FunctionName,
   type LogicOp,
   type MathOp,
 } from '../model.ts';
@@ -72,6 +75,10 @@ const KIND_LABELS: Record<ExprKind, string> = {
   digitalRead: 'read pin',
   analogRead: 'read analog',
   millis: 'time (ms)',
+  micros: 'time (\u00b5s)',
+  serialAvailable: 'serial bytes waiting',
+  serialRead: 'serial read',
+  call: 'function',
   math: 'math',
   compare: 'compare',
   logic: 'and / or',
@@ -81,6 +88,21 @@ const KIND_LABELS: Record<ExprKind, string> = {
 export interface ExprContext {
   pins: BoardPins;
   variables: string[];
+}
+
+const ARG_NAMES: Record<FunctionName, string[]> = {
+  random: ['lowest', 'highest'],
+  map: ['value', 'from low', 'from high', 'to low', 'to high'],
+  constrain: ['value', 'lowest', 'highest'],
+  min: ['first', 'second'],
+  max: ['first', 'second'],
+  abs: ['value'],
+};
+
+/** A function with sensible starting values, keeping `first` as its main input. */
+function makeCall(fn: FunctionName, first: Expr): Expr {
+  const rest: Record<FunctionName, number[]> = { random: [10], map: [0, 1023, 0, 255], constrain: [0, 255], min: [100], max: [100], abs: [] };
+  return { kind: 'call', fn, args: [fn === 'random' ? num(1) : first, ...rest[fn].map(num)] };
 }
 
 /** Switching kind keeps what was there when it makes sense (e.g. number -> compare keeps it as the left side). */
@@ -99,7 +121,12 @@ function convert(from: Expr, kind: ExprKind, ctx: ExprContext): Expr {
     case 'analogRead':
       return { kind: 'analogRead', pin: ctx.pins.analog[0]?.value ?? 'A0' };
     case 'millis':
-      return { kind: 'millis' };
+    case 'micros':
+    case 'serialAvailable':
+    case 'serialRead':
+      return { kind };
+    case 'call':
+      return makeCall('map', inner);
     case 'math':
       return { kind: 'math', op: '+', left: inner, right: num(1) };
     case 'compare':
@@ -111,8 +138,7 @@ function convert(from: Expr, kind: ExprKind, ctx: ExprContext): Expr {
   }
 }
 
-const exprHeight = (e: Expr): number =>
-  'left' in e ? 1 + Math.max(exprHeight(e.left), exprHeight(e.right)) : e.kind === 'not' ? 1 + exprHeight(e.arg) : 1;
+const exprHeight = (e: Expr): number => 1 + Math.max(0, ...exprChildren(e).map(exprHeight));
 
 export function ExprField({
   value,
@@ -127,14 +153,14 @@ export function ExprField({
   label: string;
   depth?: number;
 }) {
-  const nested = value.kind === 'math' || value.kind === 'compare' || value.kind === 'logic' || value.kind === 'not';
+  const nested = value.kind === 'math' || value.kind === 'compare' || value.kind === 'logic' || value.kind === 'not' || value.kind === 'call';
   const child = (e: Expr, set: (next: Expr) => void, name: string) => (
     <ExprField value={e} onChange={set} ctx={ctx} label={`${label}, ${name}`} depth={depth + 1} />
   );
   const fits = (kind: ExprKind) => {
     if (kind === value.kind) return true;
     if (kind === 'var') return ctx.variables.length > 0;
-    if (kind === 'math' || kind === 'compare' || kind === 'logic' || kind === 'not') {
+    if (kind === 'math' || kind === 'compare' || kind === 'logic' || kind === 'not' || kind === 'call') {
       return depth - 1 + exprHeight(convert(value, kind, ctx)) <= BLOCK_LIMITS.maxExprDepth;
     }
     return true;
@@ -209,6 +235,28 @@ export function ExprField({
             ))}
           </select>
           {child(value.right, (right) => onChange({ ...value, right }), 'right side')}
+        </>
+      )}
+      {value.kind === 'call' && (
+        <>
+          <select
+            aria-label={`${label}: function`}
+            value={value.fn}
+            onChange={(e) => onChange(makeCall(e.target.value as FunctionName, value.args[0]!))}
+            className={`${FIELD} font-bold text-cyan-300`}
+          >
+            {(Object.keys(FUNCTIONS) as FunctionName[]).map((fn) => (
+              <option key={fn} value={fn}>
+                {fn}
+              </option>
+            ))}
+          </select>
+          {value.args.map((arg, i) => (
+            <span key={i} className="inline-flex flex-wrap items-center gap-1" title={ARG_NAMES[value.fn][i]}>
+              <span className="text-[10px] text-slate-500">{ARG_NAMES[value.fn][i]}</span>
+              {child(arg, (next) => onChange({ ...value, args: value.args.map((a, j) => (j === i ? next : a)) }), ARG_NAMES[value.fn][i]!)}
+            </span>
+          ))}
         </>
       )}
       {value.kind === 'not' && child(value.arg, (arg) => onChange({ kind: 'not', arg }), 'value to flip')}

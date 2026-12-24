@@ -1,4 +1,5 @@
 import { McuInstance } from '../engine/mcu/mcuInstance.ts';
+import { SketchCapableMcu } from '../engine/mcu/sketchMcu.ts';
 import type { VirtualMCU } from '../engine/mcu/virtualMcu.ts';
 import type { SimulationKernel } from '../engine/worker/simKernel.ts';
 import { isDebugInMessage, type DebugStateMessage } from './protocol.ts';
@@ -20,7 +21,9 @@ export function createWorkerDebugger(host: DebuggerHost) {
   const hook = {
     beforeAdvance(mcus: ReadonlyMap<string, VirtualMCU>): void {
       for (const s of sessions.values()) {
-        const mcu = mcus.get(s.componentId);
+        const found = mcus.get(s.componentId);
+        // AVR and RP2040 boards run sketches on an inner built-in core; uploaded binaries have none
+        const mcu = found instanceof SketchCapableMcu ? found['sketch'] : found;
         s.attach(mcu instanceof McuInstance ? mcu : null);
       }
     },

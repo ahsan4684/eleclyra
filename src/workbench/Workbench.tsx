@@ -359,13 +359,67 @@ export default function Workbench() {
   })();
 
   const reading = sim?.data.componentTelemetry[METER_ID]?.dmm;
-  const filtered = library.filter((l) => `${l.name} ${l.group} ${l.footprintId}`.toLowerCase().includes(search.toLowerCase()));
+  const filtered = useMemo(
+    () => library.filter((l) => `${l.name} ${l.group} ${l.footprintId}`.toLowerCase().includes(search.toLowerCase())),
+    [library, search],
+  );
   const ghost = tool === 'place' && entry && cursor ? model.snapPlacement(doc, footprintId, cursor) : null;
   const ghostBad = ghost ? Boolean(model.findCollision(doc, { footprintId, x: ghost.x, y: ghost.y, rotation })) : false;
   const part = selected.length === 1 ? doc.parts.find((p) => p.id === selected[0]) : undefined;
   const partComp: PlacedComponent | undefined = part && { id: part.id, type: part.type, label: part.label, x: 0, y: 0, rotation: 0, props: part.props };
   const partDef = partComp && getComponentDef(partComp, customIcs);
   const setProp = (key: string, value: PropValue) => part && apply(model.updatePart(doc, part.id, { props: { [key]: value } }, customIcs));
+
+  // ------------------------------------------------------------------ layers
+  // Built only when their inputs change: the pointer readout re-renders the editor on every mouse move.
+  const traceEls = useMemo(
+    () =>
+      doc.traces.map((t) => {
+        const a = endpointPos(doc, t.a);
+        const b = endpointPos(doc, t.b);
+        return a && b ? <TraceArt key={t.id} points={[a, ...t.via, b]} /> : null;
+      }),
+    [doc],
+  );
+  const linkEls = useMemo(
+    () => (
+      <>
+        {doc.bridges.map((br) => {
+          const a = model.getPad(doc, br.a);
+          const b = model.getPad(doc, br.b);
+          return a && b ? <BridgeArt key={br.id} a={a} b={b} width={Math.min(a.w, b.w) * 0.8} /> : null;
+        })}
+        {doc.wires.map((w) => {
+          const a = endpointPos(doc, w.a);
+          const b = endpointPos(doc, w.b);
+          return a && b ? <WireArt key={w.id} a={a} b={b} color={w.color} /> : null;
+        })}
+      </>
+    ),
+    [doc],
+  );
+  // `choose` only calls state setters, so the copy captured here never goes stale
+  const libraryEls = useMemo(
+    () =>
+      filtered.map((l) => (
+        <li key={l.key}>
+          <button
+            type="button"
+            className={`flex w-full justify-between gap-1 rounded px-1.5 py-0.5 text-left text-xs hover:bg-slate-800 ${entry?.key === l.key ? 'bg-cyan-500/20' : ''}`}
+            onClick={() => {
+              setEntry(l);
+              setFootprintId(l.footprintId);
+              choose('place');
+              setDrawer(null);
+            }}
+          >
+            <span className="truncate">{l.name}</span>
+            <span className="shrink-0 text-slate-500">{l.footprintId}</span>
+          </button>
+        </li>
+      )),
+    [filtered, entry?.key],
+  );
 
   // ------------------------------------------------------------------ file actions
   const save = () => {
@@ -505,23 +559,7 @@ export default function Workbench() {
             </select>
           )}
           <ul className="min-h-0 flex-1 overflow-y-auto">
-            {filtered.map((l) => (
-              <li key={l.key}>
-                <button
-                  type="button"
-                  className={`flex w-full justify-between gap-1 rounded px-1.5 py-0.5 text-left text-xs hover:bg-slate-800 ${entry?.key === l.key ? 'bg-cyan-500/20' : ''}`}
-                  onClick={() => {
-                    setEntry(l);
-                    setFootprintId(l.footprintId);
-                    choose('place');
-                    setDrawer(null);
-                  }}
-                >
-                  <span className="truncate">{l.name}</span>
-                  <span className="shrink-0 text-slate-500">{l.footprintId}</span>
-                </button>
-              </li>
-            ))}
+            {libraryEls}
           </ul>
         </aside>
 
@@ -542,30 +580,17 @@ export default function Workbench() {
               {doc.boards.map((b) => (
                 <BoardArt key={b.id} board={b} />
               ))}
-              {doc.traces.map((t) => {
-                const a = endpointPos(doc, t.a);
-                const b = endpointPos(doc, t.b);
-                return a && b ? <TraceArt key={t.id} points={[a, ...t.via, b]} /> : null;
-              })}
+              {traceEls}
               {doc.parts.map((p) => {
                 const tel = sim?.data.componentTelemetry[p.id];
                 const moving = drag?.kind === 'move' && drag.id === p.id;
                 return (
                   <g key={p.id} transform={moving ? `translate(${drag.to.x - drag.from.x} ${drag.to.y - drag.from.y})` : undefined}>
-                    <PartArt doc={doc} joints={joints} part={p} selected={selected.includes(p.id)} glow={tel?.brightness ?? 0} burned={tel?.burnedOut ?? false} />
+                    <PartArt doc={doc} joints={joints} part={p} selected={selected.includes(p.id)} glow={tel?.brightness ?? 0} burned={tel?.burnedOut ?? false} tel={tel} running={running} />
                   </g>
                 );
               })}
-              {doc.bridges.map((br) => {
-                const a = model.getPad(doc, br.a);
-                const b = model.getPad(doc, br.b);
-                return a && b ? <BridgeArt key={br.id} a={a} b={b} width={Math.min(a.w, b.w) * 0.8} /> : null;
-              })}
-              {doc.wires.map((w) => {
-                const a = endpointPos(doc, w.a);
-                const b = endpointPos(doc, w.b);
-                return a && b ? <WireArt key={w.id} a={a} b={b} color={w.color} /> : null;
-              })}
+              {linkEls}
               {([['red', meter.red, '#ef4444'], ['black', meter.black, '#020617'], ['pending', pending, '#22d3ee']] as const).map(([name, ep, color]) => {
                 const p = ep ? endpointPos(doc, ep) : null;
                 return p ? <circle key={name} cx={p.x} cy={p.y} r={110} fill="none" stroke={color} strokeWidth={50} /> : null;

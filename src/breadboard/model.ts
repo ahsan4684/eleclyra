@@ -99,6 +99,35 @@ export interface Snapped {
   rotation: Rotation;
 }
 
+/** True when two leads of the part sit in the same connected strip or rail, which shorts them out. */
+export function shortedLeads(doc: BenchDoc, part: Pick<BenchPart, 'footprintId' | 'x' | 'y' | 'rotation'>): boolean {
+  const fp = parseFootprint(part.footprintId);
+  if (!fp) return false;
+  const seen = new Set<string>();
+  return fp.pads.some((_, i) => {
+    const pad = padUnderPin(doc, part as BenchPart, i);
+    const board = pad && boardOf(doc, pad.boardId);
+    if (!pad || !board) return false;
+    const key = `${pad.boardId}:${padGroup(board, pad.id)}`;
+    return seen.size === seen.add(key).size;
+  });
+}
+
+/** Every lead is in a hole and no two share a strip. */
+function goodSpot(doc: BenchDoc, footprintId: string, at: Snapped): boolean {
+  const part = { footprintId, ...at } as BenchPart;
+  return unseatedPins(doc, part) === 0 && !shortedLeads(doc, part);
+}
+
+/** The closest good position up to two holes up or down (e.g. across the centre gap). */
+function unshorted(doc: BenchDoc, footprintId: string, at: Snapped): Snapped {
+  for (const step of [1, -1, 2, -2]) {
+    const next = { ...at, y: at.y + step * PITCH_254 };
+    if (goodSpot(doc, footprintId, next)) return next;
+  }
+  return at;
+}
+
 /** Where a part whose middle is dragged to `center` ends up. DIP packages always straddle the centre gap. */
 export function snapPart(doc: BenchDoc, footprintId: string, center: Vec, rotation: Rotation): Snapped {
   const fp = parseFootprint(footprintId);
@@ -119,7 +148,11 @@ export function snapPart(doc: BenchDoc, footprintId: string, center: Vec, rotati
   const want = { x: center.x - off.x, y: center.y - off.y };
   if (board) {
     const hole = holeAt(doc, want.x, want.y, SNAP);
-    if (hole) return { x: hole.x, y: hole.y, rotation };
+    if (hole) {
+      const at = { x: hole.x, y: hole.y, rotation };
+      // A part standing upright often lands with both leads in one strip, or one in the gap.
+      return rotation % 180 === 90 && !goodSpot(doc, footprintId, at) ? unshorted(doc, footprintId, at) : at;
+    }
   }
   return { x: snapToGrid(want.x, LOOSE_GRID), y: snapToGrid(want.y, LOOSE_GRID), rotation };
 }
@@ -135,7 +168,8 @@ function seatingNote(doc: BenchDoc, partId: string): string | undefined {
   const part = doc.parts.find((p) => p.id === partId);
   if (!part || isOffBoardFootprint(part.footprintId)) return undefined;
   const loose = unseatedPins(doc, part);
-  return loose > 0 ? `${part.label}: ${loose} lead${loose > 1 ? 's are' : ' is'} not in a hole` : undefined;
+  if (loose > 0) return `${part.label}: ${loose} lead${loose > 1 ? 's are' : ' is'} not in a hole`;
+  return shortedLeads(doc, part) ? `${part.label}: leads share a strip, so they are shorted. Rotate it.` : undefined;
 }
 
 export function placeOnBoard(doc: BenchDoc, tpl: PartTemplate, center: Vec, rotation: Rotation = 0): OpResult {

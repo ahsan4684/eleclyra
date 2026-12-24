@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useReturnFocus } from './useReturnFocus';
 import { Copy, Download, FileCode2, FileSpreadsheet, Image as ImageIcon, Link2, MonitorDown, PenTool, X } from 'lucide-react';
 import { bomCsv } from '../export/bom.ts';
 import { downloadBlob, exportFileName } from '../export/download.ts';
@@ -29,6 +30,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Something w
 
 export function ExportShareModal({ open, onClose }: ExportShareModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  useReturnFocus(open);
   const linkRef = useRef<HTMLInputElement>(null);
   const [link, setLink] = useState('');
   const [pasted, setPasted] = useState('');
@@ -130,7 +132,7 @@ export function ExportShareModal({ open, onClose }: ExportShareModalProps) {
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby="share-dialog-title"
+      aria-labelledby="share-dialog-title" aria-modal="true"
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={onClose}
       className="m-auto w-full max-w-xl rounded-xl border border-cyan-500/30 bg-slate-950/95 p-0 text-slate-100 shadow-2xl"

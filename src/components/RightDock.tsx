@@ -1,6 +1,7 @@
 import { lazy, Suspense, type ReactNode } from 'react';
 import { PanelRightClose, SlidersHorizontal } from 'lucide-react';
 import { useCircuitStore, type RightTab } from '../store/circuitStore.ts';
+import { PanelBoundary } from './PanelBoundary.tsx';
 import { PropertyInspector } from './PropertyInspector.tsx';
 import { RegisterInspector } from './RegisterInspector.tsx';
 import { COMPACT_QUERY, useMediaQuery, WIDE_QUERY } from './useMediaQuery.ts';
@@ -61,7 +62,7 @@ export function RightDock({ onAiApplied }: { onAiApplied: () => void }) {
   const panel = (id: RightTab, node: ReactNode) =>
     tabs.includes(id) && (
       <div key={id} role="tabpanel" aria-label={LABELS[id]} className="eleclyra-dock-body" hidden={active !== id}>
-        {node}
+        <PanelBoundary name={`${LABELS[id]} panel`}>{node}</PanelBoundary>
       </div>
     );
 
@@ -69,7 +70,9 @@ export function RightDock({ onAiApplied }: { onAiApplied: () => void }) {
     <div className="eleclyra-right pointer-events-auto flex min-h-0 gap-2.5">
       {inspectorBeside && (
         <div className="eleclyra-dock-body eleclyra-beside">
-          <PropertyInspector />
+          <PanelBoundary name="Inspector panel">
+            <PropertyInspector />
+          </PanelBoundary>
         </div>
       )}
       <div className="eleclyra-dock flex min-h-0 flex-col gap-1.5">

@@ -281,9 +281,9 @@ describe('8: common constructs', () => {
       "3: Multiple drivers for 'y'",
     );
     expect(errorOf('module m(input a, output reg y);\n assign y = a;\n always @(*) y = ~a;\nendmodule')).toMatch(/^3: Multiple drivers/);
-    expect(errorOf('module m(input a);\n typedef enum {X} t;\nendmodule')).toMatch(/^2: 'typedef' is not supported/);
+    expect(errorOf('module m(input a);\n typedef struct {logic x;} t;\nendmodule')).toMatch(/^2: /);
     expect(errorOf('module m(input a);\n nothere u1(.x(a));\nendmodule')).toMatch(/^2: Unknown module 'nothere'/);
-    expect(errorOf('module m(output y);\n assign y = 0\nendmodule')).toMatch(/^3: Expected ';'/);
+    expect(errorOf('module m(output y);\n assign y = 0\nendmodule')).toMatch(/^2: Expected ';' after '0'/);
   });
 
   it('allows separate bits of one vector to have separate drivers', () => {
@@ -309,8 +309,8 @@ describe('parameters, errors and dropped ports', () => {
   });
 
   it('names the unsupported construct', () => {
-    expect(errorOf("module m(input a, output [7:0] y); assign y = 8'(a); endmodule")).toMatch(/casts/);
-    expect(errorOf('module m(input a, output y); assign y = a inside {1}; endmodule')).toMatch(/'inside'/);
+    expect(errorOf("module m(input a, output [7:0] y); assign y = signed'(a); endmodule")).toMatch(/casts/);
+    expect(errorOf('module m(input a, output y); assign y = {<<{a}}; endmodule')).toMatch(/Streaming/);
     expect(errorOf('module m(input a, output y); assign y = f(a); endmodule')).toMatch(/Unknown function 'f'/);
   });
 

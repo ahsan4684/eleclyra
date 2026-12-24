@@ -1229,7 +1229,28 @@ export function drawComponent(rc: SymbolRenderContext): void {
     }
   }
 
+  drawPinNames(ctx, comp, geo, zoom);
   drawTag(ctx, comp, geo, zoom, selected);
+}
+
+/** Parts whose legs are easy to mix up: zoomed in, each leg is named (A/K, B/C/E, G/D/S). */
+const POLAR_TYPES = new Set(['led', 'diode', 'zener', 'npn_bjt', 'pnp_bjt', 'nmos', 'pmos']);
+
+function drawPinNames(ctx: CanvasRenderingContext2D, comp: PlacedComponent, geo: ComponentGeometry, zoom: number): void {
+  if (zoom < 1.3 || !POLAR_TYPES.has(comp.type)) return;
+  ctx.font = `600 8px ${MONO}`;
+  ctx.fillStyle = '#fcd34d';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const p of geo.pins) {
+    // step from the pin toward the middle of the part, then off the leg
+    const dx = p.x - comp.x;
+    const dy = p.y - comp.y;
+    const sideways = Math.abs(dx) > Math.abs(dy);
+    const x = sideways ? p.x - Math.sign(dx) * 9 : p.x + 8;
+    const y = sideways ? p.y - 7 : p.y - Math.sign(dy) * 8;
+    ctx.fillText(p.label, x, y);
+  }
 }
 
 /** Name (and value) below the part, on a small dark plate so wires do not run through the text. */

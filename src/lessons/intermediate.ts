@@ -19,13 +19,14 @@ export const INTERMEDIATE_LESSONS: Lesson[] = [
     title: 'RC low-pass filter',
     topic: 'filter AC',
     goal: 'A resistor and capacitor let slow signals through and shrink fast ones.',
-    steps: ['Compare scope channels 1 and 2.', 'Change the generator frequency from 1000 Hz to 20 Hz.'],
+    steps: ['Compare scope channels 1 and 2.', 'Change the AC source frequency from 1000 Hz to 20 Hz.'],
     observe: ['At 1000 Hz the output is much smaller than the input.', 'At 20 Hz they are almost equal.'],
     speed: 0.01,
     parts: [gen(5, 1000), res('r1', 'R 1k', 1000, 240, 160), part('c1', 'capacitor', 'C 1uF', 340, 240, { capacitance: 1e-6 }, 90), gnd()],
     nets: [['g1.pos', 'r1.a'], ['r1.b', 'c1.a'], ['c1.b', 'g1.neg', 'gnd.gnd']],
     probes: [['Input', 'g1:pos'], ['Output', 'c1:a']],
     *check(b) {
+      b.set('g1', 'frequency', 1000);
       yield* b.run(0.01);
       const fast = span(yield* b.sample(0.004, 40, () => b.v('c1:a')));
       b.set('g1', 'frequency', 20);
@@ -41,7 +42,7 @@ export const INTERMEDIATE_LESSONS: Lesson[] = [
     title: 'Half-wave rectifier',
     topic: 'rectifier AC',
     goal: 'Turn AC into DC with one diode and a smoothing capacitor.',
-    steps: ['Look at the input and output on the scope.', 'Change the capacitor to 1 uF and see the ripple grow.'],
+    steps: ['Look at the input and output on the scope.', 'Change the capacitor to 1 uF and see the ripple grow.', 'Set it back to 100 uF before you press Check.'],
     observe: ['The output stays positive, about one diode drop below the peak.'],
     speed: 0.02,
     parts: [
@@ -73,6 +74,7 @@ export const INTERMEDIATE_LESSONS: Lesson[] = [
     nets: [['v1.pos', 'r1.a'], ['r1.b', 'z1.k'], ['z1.a', 'v1.neg', 'gnd.gnd']],
     probes: [['Out', 'z1:k']],
     *check(b) {
+      b.set('v1', 'voltage', 9);
       yield* b.run(0.01);
       const a = b.v('z1:k');
       b.set('v1', 'voltage', 12);
@@ -205,6 +207,7 @@ export const INTERMEDIATE_LESSONS: Lesson[] = [
     ],
     probes: [['Capacitor', 'c1:a'], ['Output', 'u1:out']],
     *check(b) {
+      b.set('r2', 'resistance', 10000);
       yield* b.run(0.1);
       const out = yield* b.sample(0.6, 120, () => b.v('u1:out') > 2);
       const flips = out.filter((v, i) => i > 0 && v !== out[i - 1]).length;
@@ -217,7 +220,7 @@ export const INTERMEDIATE_LESSONS: Lesson[] = [
     title: 'Op-amp amplifier',
     topic: 'op-amp',
     goal: 'Set a voltage gain with two resistors.',
-    steps: ['Compare input and output.', 'Change Rf and measure again.'],
+    steps: ['Compare input and output.', 'Change Rf and measure again.', 'Set Rf back to 2000 ohm before you press Check.'],
     observe: ['Gain = 1 + Rf / Rg = 3, so 1 V in gives 3 V out.'],
     speed: 1,
     parts: [
@@ -356,6 +359,7 @@ export const INTERMEDIATE_LESSONS: Lesson[] = [
       ['r1.b', 'u1.inh', 'u1.rst', 'v1.neg', 'gnd.gnd'],
     ],
     *check(b) {
+      b.set('clk', 'frequency', 5);
       const seen = yield* b.sample(2.4, 120, () =>
         ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((_, i) => (b.mA('seg', i) > 0.3 ? '1' : '0')).join(''),
       );

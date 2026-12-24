@@ -21,7 +21,16 @@ export interface SignalDecl {
   signed?: boolean;
   /** Scratch variable (integer, function or task local): left out of the multiple-driver check */
   scratch?: boolean;
+  /** Declared with the `reg` keyword (not `logic`), so `assign` should not drive it */
+  explicitReg?: boolean;
+  /** Where it was declared */
+  line?: number;
+  /** Members of a packed struct */
+  fields?: StructFields;
 }
+
+/** Where each member of a packed struct sits inside the vector */
+export type StructFields = ReadonlyMap<string, { lsb: number; width: number; signed: boolean; fields?: StructFields }>;
 
 /** Widest vector the interpreter can hold exactly (values are kept as JS numbers between steps) */
 export const MAX_VECTOR_BITS = 53;
@@ -73,6 +82,8 @@ export type ExprNode =
   | { kind: 'pslice'; name: string; base: ExprNode; width: number; down: boolean; word?: ExprNode }
   | { kind: 'call'; name: string; args: ExprNode[] }
   | { kind: 'concat'; items: ExprNode[] }
+  /** Size cast `8'(x)` */
+  | { kind: 'cast'; width: number; arg: ExprNode }
   | { kind: 'unary'; op: UnaryOp; arg: ExprNode }
   | { kind: 'binary'; op: BinaryOp; left: ExprNode; right: ExprNode }
   | { kind: 'ternary'; cond: ExprNode; thenExpr: ExprNode; elseExpr: ExprNode };
@@ -97,7 +108,8 @@ export type StmtNode =
       outputs: Array<{ param: string; target: LValue }>;
       body: StmtNode;
     }
-  | { kind: 'display'; newline: boolean; args: Array<string | ExprNode> };
+  | { kind: 'display'; newline: boolean; args: Array<string | ExprNode>; when?: 'strobe' | 'monitor' }
+  | { kind: 'jump'; to: 'break' | 'continue' };
 
 export interface LValue {
   /** Empty for a concatenation (see `parts`) */
@@ -466,6 +478,7 @@ function tokenizeVerilog(src: string): Token[] {
       continue;
     }
     if (ch === '/' && src[i + 1] === '*') {
+      if (src.indexOf('*/', i + 2) < 0) throw new VerilogSyntaxError(line, col, "Unterminated comment: '/*' has no closing '*/'");
       advance(2);
       while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) advance();
       if (i < src.length) advance(2);
@@ -652,6 +665,8 @@ function countExprOps(expr: ExprNode): number {
       return 4 + expr.args.reduce((acc, it) => acc + countExprOps(it), 0);
     case 'concat':
       return expr.items.reduce((acc, it) => acc + countExprOps(it), 0);
+    case 'cast':
+      return countExprOps(expr.arg);
     case 'unary':
       return (expr.op.startsWith('$') ? 0 : 1) + countExprOps(expr.arg);
     case 'binary': {
@@ -691,6 +706,7 @@ function countStmtOps(stmt: StmtNode): number {
     case 'task':
       return stmt.inputs.reduce((a, x) => a + countExprOps(x.expr), 0) + countStmtOps(stmt.body);
     case 'display':
+    case 'jump':
       return 0;
   }
 }
@@ -730,7 +746,139 @@ function collectAssignedTargets(stmt: StmtNode, out: Map<string, LValue[]>): voi
       collectAssignedTargets(stmt.body, out);
       break;
     case 'display':
+    case 'jump':
       break;
+  }
+}
+
+/** Signal names read anywhere in an expression */
+function exprReads(e: ExprNode | undefined, out: Set<string>): void {
+  if (!e) return;
+  switch (e.kind) {
+    case 'literal':
+      return;
+    case 'ident':
+      out.add(e.name);
+      return;
+    case 'index':
+      out.add(e.name);
+      exprReads(e.index, out);
+      exprReads(e.word, out);
+      return;
+    case 'slice':
+      out.add(e.name);
+      exprReads(e.word, out);
+      return;
+    case 'pslice':
+      out.add(e.name);
+      exprReads(e.base, out);
+      exprReads(e.word, out);
+      return;
+    case 'call':
+    case 'concat':
+      (e.kind === 'call' ? e.args : e.items).forEach((x) => exprReads(x, out));
+      return;
+    case 'cast':
+    case 'unary':
+      exprReads(e.arg, out);
+      return;
+    case 'binary':
+      exprReads(e.left, out);
+      exprReads(e.right, out);
+      return;
+    case 'ternary':
+      exprReads(e.cond, out);
+      exprReads(e.thenExpr, out);
+      exprReads(e.elseExpr, out);
+  }
+}
+
+function lvalueReads(lv: LValue, out: Set<string>): void {
+  lv.parts?.forEach((p) => lvalueReads(p, out));
+  exprReads(lv.index, out);
+  exprReads(lv.base, out);
+  exprReads(lv.word, out);
+}
+
+function stmtReads(s: StmtNode, out: Set<string>): void {
+  switch (s.kind) {
+    case 'block':
+      s.stmts.forEach((x) => stmtReads(x, out));
+      return;
+    case 'assign':
+      exprReads(s.expr, out);
+      lvalueReads(s.target, out);
+      return;
+    case 'if':
+      exprReads(s.cond, out);
+      stmtReads(s.thenBranch, out);
+      if (s.elseBranch) stmtReads(s.elseBranch, out);
+      return;
+    case 'for':
+      stmtReads(s.init, out);
+      exprReads(s.cond, out);
+      stmtReads(s.step, out);
+      stmtReads(s.body, out);
+      return;
+    case 'while':
+      exprReads(s.cond, out);
+      stmtReads(s.body, out);
+      return;
+    case 'repeat':
+      exprReads(s.count, out);
+      stmtReads(s.body, out);
+      return;
+    case 'case':
+      exprReads(s.expr, out);
+      for (const a of s.arms) {
+        a.matches.forEach((m) => exprReads(m, out));
+        stmtReads(a.body, out);
+      }
+      if (s.defaultBody) stmtReads(s.defaultBody, out);
+      return;
+    case 'task':
+      s.inputs.forEach((i) => exprReads(i.expr, out));
+      stmtReads(s.body, out);
+      return;
+    case 'display':
+      s.args.forEach((a) => typeof a !== 'string' && exprReads(a, out));
+      return;
+    case 'jump':
+  }
+}
+
+/** Signals that get a value on every path through the statement (used to spot inferred latches) */
+function alwaysAssigned(s: StmtNode, widthOf: (e: ExprNode) => number): Set<string> {
+  const names = (lv: LValue): string[] => (lv.parts ? lv.parts.flatMap(names) : [lv.name]);
+  const both = (branches: StmtNode[]): Set<string> => {
+    const sets = branches.map((b) => alwaysAssigned(b, widthOf));
+    return new Set([...(sets[0] ?? [])].filter((n) => sets.every((x) => x.has(n))));
+  };
+  const all = (list: StmtNode[]) => new Set(list.flatMap((x) => [...alwaysAssigned(x, widthOf)]));
+  switch (s.kind) {
+    case 'block':
+      return all(s.stmts);
+    case 'assign':
+      return new Set(names(s.target));
+    case 'if':
+      return s.elseBranch ? both([s.thenBranch, s.elseBranch]) : new Set();
+    case 'for':
+      return all([s.init, s.body]);
+    case 'case': {
+      const bodies = s.arms.map((a) => a.body);
+      if (s.defaultBody) bodies.push(s.defaultBody);
+      else {
+        // without a default the arms must list every value of the selector
+        const width = widthOf(s.expr);
+        const values = new Set(s.arms.flatMap((a) => a.matches.map((m) => (m.kind === 'literal' && !m.zMask && !m.xMask ? m.value : -1))));
+        if (s.mode !== 'case' || width > 12 || values.has(-1) || values.size < 2 ** width) return new Set();
+      }
+      return both(bodies);
+    }
+    case 'task':
+      return new Set([...s.outputs.flatMap((o) => names(o.target)), ...alwaysAssigned(s.body, widthOf)]);
+    default:
+      return new Set();
   }
 }
 
@@ -785,6 +933,8 @@ const DISPLAY_LINES = 200;
  * width, the widest operand (or the left-hand side) sets the context width, and an expression is signed only when all
  * its context operands are signed.
  */
+type DisplayStmt = Extract<StmtNode, { kind: 'display' }>;
+
 class Interp {
   budget = STEP_BUDGET;
   /** While set, remembers the value every written key had before the current settle pass */
@@ -792,7 +942,12 @@ class Interp {
   /** External pin values of inout ports, seen through the bits that are released (high-Z) */
   readonly ext = new Map<string, number>();
   readonly log: string[] = [];
+  /** `$strobe` calls waiting for the end of the step, and the one active `$monitor` */
+  private strobes: DisplayStmt[] = [];
+  private monitor: { stmt: DisplayStmt; last: string | null } | null = null;
   private infoCache = new WeakMap<ExprNode, TypeInfo>();
+  /** Set by `break` / `continue` until the enclosing loop takes it */
+  private jump: 'break' | 'continue' | null = null;
 
   constructor(
     private readonly signals: ReadonlyMap<string, SignalDecl>,
@@ -833,6 +988,8 @@ class Interp {
       }
       case 'concat':
         return { w: e.items.reduce((a, it) => a + this.info(it).w, 0), s: false };
+      case 'cast':
+        return { w: e.width, s: this.info(e.arg).s };
       case 'unary': {
         if (e.op === '$clog2') return { w: 32, s: true };
         const a = this.info(e.arg);
@@ -952,6 +1109,11 @@ class Interp {
           if (iw > 0 && !(item.kind === 'literal' && item.width === 0)) acc = (acc << BigInt(iw)) | this.self(item);
         }
         return acc & maskOf(w);
+      }
+      case 'cast': {
+        const a = this.info(e.arg);
+        const inner = this.ev(e.arg, Math.max(e.width, a.w), a.s) & maskOf(e.width);
+        return Interp.extend(inner, e.width, w, s);
       }
       case 'unary': {
         switch (e.op) {
@@ -1204,7 +1366,13 @@ class Interp {
     if (--this.budget < 0) return;
     switch (stmt.kind) {
       case 'block':
-        for (const s of stmt.stmts) this.exec(s, queue);
+        for (const s of stmt.stmts) {
+          this.exec(s, queue);
+          if (this.jump) break;
+        }
+        break;
+      case 'jump':
+        this.jump = stmt.to;
         break;
       case 'assign':
         this.assign(stmt.target, stmt.expr, stmt.nonBlocking ? queue : null);
@@ -1218,17 +1386,22 @@ class Interp {
         // bounded: a loop that never ends must not hang the simulation
         for (let guard = 0; guard < MAX_LOOP && this.budget >= 0 && this.self(stmt.cond) !== 0n; guard++) {
           this.exec(stmt.body, queue);
+          if (this.takeBreak()) break;
           this.exec(stmt.step, queue);
         }
         break;
       case 'while':
         for (let guard = 0; guard < MAX_LOOP && this.budget >= 0 && this.self(stmt.cond) !== 0n; guard++) {
           this.exec(stmt.body, queue);
+          if (this.takeBreak()) break;
         }
         break;
       case 'repeat': {
         const n = Math.min(MAX_LOOP, this.num(stmt.count));
-        for (let k = 0; k < n && this.budget >= 0; k++) this.exec(stmt.body, queue);
+        for (let k = 0; k < n && this.budget >= 0; k++) {
+          this.exec(stmt.body, queue);
+          if (this.takeBreak()) break;
+        }
         break;
       }
       case 'case':
@@ -1242,9 +1415,19 @@ class Interp {
         break;
       }
       case 'display':
-        this.display(stmt);
+        if (stmt.when === 'monitor') this.monitor = { stmt, last: null };
+        else if (stmt.when === 'strobe') {
+          if (this.strobes.length < DISPLAY_LINES) this.strobes.push(stmt);
+        } else this.print(this.format(stmt));
         break;
     }
+  }
+
+  /** Consumes a pending `break` (true) or `continue` (false) at the end of a loop body */
+  private takeBreak(): boolean {
+    const jump = this.jump;
+    this.jump = null;
+    return jump === 'break';
   }
 
   private execCase(stmt: Extract<StmtNode, { kind: 'case' }>, queue: PendingWrite[]): void {
@@ -1278,8 +1461,28 @@ class Interp {
     if (stmt.defaultBody) this.exec(stmt.defaultBody, queue);
   }
 
-  private display(stmt: Extract<StmtNode, { kind: 'display' }>): void {
+  /** End of a step: `$strobe` prints the settled values, `$monitor` prints when its text changed */
+  flush(): void {
+    for (const s of this.strobes.splice(0)) this.print(this.format(s));
+    if (!this.monitor) return;
+    const text = this.format(this.monitor.stmt);
+    if (text !== this.monitor.last) this.print(text);
+    this.monitor.last = text;
+  }
+
+  clearOutput(): void {
+    this.log.length = 0;
+    this.strobes.length = 0;
+    this.monitor = null;
+  }
+
+  private print(line: string): void {
     if (this.log.length >= DISPLAY_LINES) return;
+    this.log.push(line);
+    console.log(`[verilog] ${line}`);
+  }
+
+  private format(stmt: DisplayStmt): string {
     const rest = [...stmt.args];
     let out = '';
     const show = (e: string | ExprNode, spec: string): string => {
@@ -1310,8 +1513,7 @@ class Interp {
         return arg === undefined ? '' : show(arg, c);
       });
     }
-    this.log.push(out);
-    console.log(`[verilog] ${out}`);
+    return out;
   }
 }
 
@@ -1365,6 +1567,8 @@ function renameExpr(e: ExprNode, f: NameMap): ExprNode {
       return { kind: 'call', name: f(e.name), args: e.args.map(r) };
     case 'concat':
       return { kind: 'concat', items: e.items.map(r) };
+    case 'cast':
+      return { ...e, arg: r(e.arg) };
     case 'unary':
       return { ...e, arg: r(e.arg) };
     case 'binary':
@@ -1407,6 +1611,8 @@ function renameStmt(s: StmtNode, f: NameMap): StmtNode {
       };
     case 'display':
       return { ...s, args: s.args.map((a) => (typeof a === 'string' ? a : ex(a))) };
+    case 'jump':
+      return s;
   }
 }
 
@@ -1428,11 +1634,19 @@ const UNARY_OPS = new Set(['~', '!', '-', '+', '&', '|', '^', '~&', '~|', '~^', 
 const NET_TYPES = new Set(['wire', 'tri', 'reg', 'logic', 'integer', 'int', 'bit', 'byte']);
 const GATES = new Set(['and', 'nand', 'or', 'nor', 'xor', 'xnor', 'not', 'buf', 'bufif0', 'bufif1', 'notif0', 'notif1']);
 const UNSUPPORTED = new Set([
-  'typedef', 'enum', 'struct', 'union', 'interface', 'modport', 'package', 'import', 'export', 'class', 'program',
+  'union', 'interface', 'modport', 'package', 'import', 'export', 'class', 'program',
   'specify', 'primitive', 'table', 'defparam', 'covergroup', 'property', 'sequence', 'assert', 'assume', 'cover',
-  'forever', 'wait', 'disable', 'fork', 'force', 'release', 'deassign', 'return', 'break', 'continue', 'do',
+  'forever', 'wait', 'disable', 'fork', 'force', 'release', 'deassign', 'return', 'do',
   'foreach', 'event', 'real', 'realtime', 'time', 'wand', 'wor', 'supply0', 'supply1', 'trireg', 'shortint', 'longint',
 ]);
+
+interface VectorType {
+  msb: number;
+  lsb: number;
+  signed: boolean;
+  ranged: boolean;
+  fields?: StructFields;
+}
 
 /** A name scope: a function, task, named block or generate block */
 interface Scope {
@@ -1454,6 +1668,10 @@ class VerilogParser {
   private scopes: Scope[] = [];
   private blockCount = 0;
   private warnings: VerilogError[] = [];
+  private typedefs = new Map<string, VectorType>();
+  private loopDepth = 0;
+  /** Where blocking assignments inside clocked blocks were written */
+  private blockingInEdge = new Map<string, { line?: number; col?: number }>();
   private assigns: Array<{ target: LValue; expr: ExprNode }> = [];
   private alwaysBlocks: AlwaysBlock[] = [];
   private constEval = new Interp(this.signals, this.functions);
@@ -1524,6 +1742,7 @@ class VerilogParser {
     return t;
   }
 
+
   private match(text: string): boolean {
     if (this.peek().text === text) {
       this.next();
@@ -1535,8 +1754,16 @@ class VerilogParser {
   private expect(text: string): Token {
     const t = this.peek();
     if (t.text === 'inside') this.fail(t, "'inside' is not supported: compare with == and ||");
-    if (t.text === "'") this.fail(t, "Size and type casts (8'(x)) are not supported");
-    if (t.text !== text) this.fail(t, `Expected '${text}', got '${t.text || 'EOF'}'`);
+    if (t.text === "'") this.fail(t, "Type casts like signed'(x) are not supported (use $signed or 8'(x))");
+    if (t.text === '==' && text === '=') this.fail(t, "Use '=' to assign: '==' only compares");
+    const prev = this.tokens[this.pos - 1];
+    if (t.text !== text) {
+      // a forgotten ';' is noticed on the next line: point at the line that lacks it
+      if (text === ';' && prev && prev.line < t.line) {
+        this.fail({ line: prev.line, col: prev.col + prev.text.length }, `Expected ';' after '${prev.text}' (got '${t.text || 'EOF'}' on line ${t.line})`);
+      }
+      this.fail(t, `Expected '${text}', got '${t.text || 'EOF'}'`);
+    }
     return this.next();
   }
 
@@ -1596,6 +1823,11 @@ class VerilogParser {
         existing.width = decl.msb - decl.lsb + 1;
       }
       if (decl.signed) existing.signed = true;
+      if (decl.explicitReg) existing.explicitReg = true;
+      // a port is declared twice on purpose (`output y; reg y;`), an internal signal is not
+      else if (existing.direction === 'internal' && decl.direction === 'internal' && !decl.scratch && decl.line !== undefined) {
+        this.warn({ line: decl.line }, `'${decl.name}' is declared twice (first on line ${existing.line ?? '?'})`);
+      }
       if (decl.depth !== undefined) {
         existing.depth = decl.depth;
         existing.base = decl.base;
@@ -1631,12 +1863,152 @@ class VerilogParser {
 
   /** One `input ...;` / `wire ...;` / `reg ...;` declaration in a module body or block */
   private parseDeclaration(): StmtNode[] {
-    const first = this.next();
+    const first = this.peek();
+    if (first.text === 'typedef') {
+      this.parseTypedef();
+      return [];
+    }
+    if (first.text === 'enum') return this.parseVariables('internal', 'logic', this.parseEnum());
+    if (first.text === 'struct') return this.parseVariables('internal', 'logic', this.parseStruct());
+    const typed = this.typedefs.get(first.text);
+    this.next();
+    if (typed) return this.parseVariables('internal', 'logic', typed);
     const dir: SignalDecl['direction'] =
       first.text === 'input' ? 'input' : first.text === 'output' ? 'output' : first.text === 'inout' ? 'inout' : 'internal';
     let netType = dir === 'internal' ? first.text : '';
     if (dir !== 'internal' && NET_TYPES.has(this.peek().text)) netType = this.next().text;
-    const type = this.parseType(netType);
+    return this.parseVariables(dir, netType, this.parseType(netType));
+  }
+
+  /** `enum [type] { A, B = 2, C }`: the names become constants */
+  private parseEnum(): VectorType {
+    this.expect('enum');
+    const netType = NET_TYPES.has(this.peek().text) ? this.next().text : '';
+    let type: VectorType = this.parseType(netType);
+    const explicit = netType !== '' || type.ranged;
+    this.expect('{');
+    const names: Array<{ name: string; value: number }> = [];
+    let value = 0;
+    do {
+      const id = this.expectIdent();
+      if (this.match('=')) value = this.constValue(this.parseExpr(), id, 'Enum values');
+      names.push({ name: id.text, value: value++ });
+    } while (this.match(','));
+    this.expect('}');
+    if (!explicit) {
+      const msb = Math.max(0, Math.max(...names.map((n) => n.value)).toString(2).length - 1);
+      type = { msb, lsb: 0, signed: false, ranged: true };
+    }
+    for (const n of names) {
+      this.params.set(n.name, n.value);
+      this.paramTypes.set(n.name, { w: type.msb - type.lsb + 1, s: type.signed });
+    }
+    return type;
+  }
+
+  /** `typedef enum {...} name_t;` and `typedef logic [3:0] name_t;` */
+  private parseTypedef(): void {
+    this.expect('typedef');
+    let type: VectorType;
+    if (this.peek().text === 'enum') type = this.parseEnum();
+    else if (this.peek().text === 'struct') type = this.parseStruct();
+    else {
+      const at = this.peek();
+      if (!NET_TYPES.has(at.text)) this.fail(at, `'typedef ${at.text}' is not supported (only enum, struct and vector types)`);
+      type = this.parseType(this.next().text);
+    }
+    this.typedefs.set(this.expectIdent().text, type);
+    this.expect(';');
+  }
+
+  /** `struct packed { logic [3:0] a; logic b; }`: one vector, first member in the top bits */
+  private parseStruct(): VectorType {
+    const at = this.expect('struct');
+    if (!this.match('packed')) this.fail(at, "Only 'struct packed' is supported");
+    const signed = this.match('signed');
+    this.expect('{');
+    const members: Array<{ name: string; type: VectorType }> = [];
+    while (!this.match('}')) {
+      const t = this.peek();
+      let type = this.typedefs.get(t.text);
+      if (type) this.next();
+      else if (t.text === 'struct') type = this.parseStruct();
+      else if (NET_TYPES.has(t.text)) type = this.parseType(this.next().text);
+      else this.fail(t, `Expected a struct member type, got '${t.text || 'EOF'}'`);
+      do {
+        const id = this.expectIdent();
+        if (members.some((m) => m.name === id.text)) this.fail(id, `Struct member '${id.text}' is declared twice`);
+        members.push({ name: id.text, type });
+      } while (this.match(','));
+      this.expect(';');
+    }
+    const fields = new Map<string, { lsb: number; width: number; signed: boolean; fields?: StructFields }>();
+    let lsb = 0;
+    for (const m of [...members].reverse()) {
+      const width = m.type.msb - m.type.lsb + 1;
+      fields.set(m.name, { lsb, width, signed: m.type.signed, fields: m.type.fields });
+      lsb += width;
+    }
+    if (lsb < 1 || lsb > MAX_VECTOR_BITS) this.fail(at, `A packed struct must be 1 to ${MAX_VECTOR_BITS} bits (this one is ${lsb})`);
+    return { msb: lsb - 1, lsb: 0, signed, ranged: true, fields };
+  }
+
+  /** `s.a`, `s.a[i]`, `s.a[3:1]`, `s.a.b`: a part-select of the whole struct */
+  private parseMember(name: string, at: Token, fields: StructFields, word?: ExprNode): ExprNode {
+    let offset = 0;
+    let field: { lsb: number; width: number; signed: boolean; fields?: StructFields } | undefined;
+    let inner: StructFields | undefined = fields;
+    while (this.match('.')) {
+      const id = this.expectIdent();
+      field = inner?.get(id.text);
+      if (!field) this.fail(id, `'${at.text}' has no member '${id.text}'`);
+      offset += field.lsb;
+      inner = field.fields;
+    }
+    const { width } = field!;
+    const literal = (value: number): ExprNode => ({ kind: 'literal', value, width: 32, signed: true });
+    const shift = (e: ExprNode): ExprNode => ({ kind: 'binary', op: '+', left: e, right: literal(offset) });
+    if (!this.match('[')) return { kind: 'slice', name, msb: offset + width - 1, lsb: offset, word };
+    const first = this.parseExpr();
+    let out: ExprNode;
+    if (this.match(':')) {
+      const other = this.constValue(this.parseExpr(), at);
+      const one = this.constValue(first, at);
+      if (Math.max(one, other) >= width || Math.min(one, other) < 0) this.fail(at, `Bits ${one}:${other} are outside the ${width}-bit member`);
+      out = { kind: 'slice', name, msb: offset + Math.max(one, other), lsb: offset + Math.min(one, other), word };
+    } else if (this.peek().text === '+:' || this.peek().text === '-:') {
+      const down = this.next().text === '-:';
+      const count = this.constValue(this.parseExpr(), at);
+      if (count < 1 || count > width) this.fail(at, `Part-select width must be 1 to ${width}`);
+      out = { kind: 'pslice', name, base: shift(first), width: count, down, word };
+    } else {
+      if (this.isConst(first) && (this.constEval.num(first) < 0 || this.constEval.num(first) >= width)) {
+        this.fail(at, `Bit ${this.constEval.num(first)} is outside the ${width}-bit member`);
+      }
+      const index = this.isConst(first) ? literal(this.constEval.num(first) + offset) : shift(first);
+      out = { kind: 'index', name, index, word };
+    }
+    this.expect(']');
+    return out;
+  }
+
+  /** `'{a, b, c}` or `{a, b, c}` after an array name: one initial value per word */
+  private parseArrayInit(name: string, at: Token, mem: { depth: number; base: number }): StmtNode[] {
+    this.match("'");
+    this.expect('{');
+    const values: ExprNode[] = [];
+    do {
+      values.push(this.parseExpr());
+    } while (this.match(','));
+    this.expect('}');
+    if (values.length !== mem.depth) this.fail(at, `'${at.text}' has ${mem.depth} words but ${values.length} initial values`);
+    return values.map((expr, k): StmtNode => {
+      const index: ExprNode = { kind: 'literal', value: mem.base + k, width: 32, signed: true };
+      return { kind: 'assign', target: { name, index, line: at.line, col: at.col }, expr, nonBlocking: false };
+    });
+  }
+
+  private parseVariables(dir: SignalDecl['direction'], netType: string, type: VectorType): StmtNode[] {
     const isVariable = netType !== '' && netType !== 'wire' && netType !== 'tri';
     const inits: StmtNode[] = [];
     while (true) {
@@ -1651,11 +2023,16 @@ class VerilogParser {
           lsb: type.lsb,
           signed: type.signed,
           scratch: netType === 'integer' || netType === 'int',
+          explicitReg: netType === 'reg',
+          line: id.line,
+          fields: type.fields,
           ...(mem ?? {}),
         },
         type.ranged || !this.signals.has(this.resolve(id.text)),
       );
-      if (this.match('=')) {
+      if (mem && this.match('=')) {
+        inits.push(...this.parseArrayInit(name, id, mem));
+      } else if (this.match('=')) {
         if (dir === 'input') this.fail(id, `Input '${id.text}' cannot have an initial value`);
         const expr = this.parseExpr();
         const target: LValue = { name, line: id.line, col: id.col };
@@ -1694,6 +2071,16 @@ class VerilogParser {
     readType();
     while (true) {
       const id = this.expectIdent();
+      const mem = this.parseMemoryDepth();
+      if (mem) {
+        // a constant table: `localparam [7:0] T [0:3] = '{...}`
+        const bits = width ?? 32;
+        const name = this.declareSignal({ name: id.text, direction: 'internal', kind: 'reg', msb: bits - 1, lsb: 0, signed: signed === true, scratch: true, ...mem });
+        this.expect('=');
+        this.declInits.push(...this.parseArrayInit(name, id, mem));
+        if (!this.match(',')) return;
+        continue;
+      }
       const at = this.expect('=');
       const expr = this.parseExpr();
       let value = this.constValue(expr, at, 'Parameter values');
@@ -1734,6 +2121,7 @@ class VerilogParser {
         let variable = false;
         let integer = false;
         let type = { msb: 0, lsb: 0, signed: false, ranged: false };
+        let reg = false;
         while (this.peek().kind !== 'eof') {
           const t = this.peek().text;
           if (t === 'input' || t === 'output' || t === 'inout') {
@@ -1742,6 +2130,7 @@ class VerilogParser {
             const netType = NET_TYPES.has(this.peek().text) ? this.next().text : '';
             variable = netType !== '' && netType !== 'wire' && netType !== 'tri';
             integer = netType === 'integer' || netType === 'int';
+            reg = netType === 'reg';
             type = this.parseType(netType);
           }
           const id = this.expectIdent();
@@ -1754,6 +2143,8 @@ class VerilogParser {
             lsb: type.lsb,
             signed: type.signed,
             scratch: integer,
+            explicitReg: reg,
+            line: id.line,
           });
           if (this.match('=')) {
             if (dir !== 'output') this.fail(id, `Only outputs can have an initial value, not '${id.text}'`);
@@ -1795,7 +2186,10 @@ class VerilogParser {
       pushPort(s);
     }
 
-    if (this.ctx.depth === 0) this.checkDrivers();
+    if (this.ctx.depth === 0) {
+      this.checkDrivers();
+      this.lintDesign();
+    }
 
     let lutCount = 0;
     let ffCount = 0;
@@ -1842,7 +2236,7 @@ class VerilogParser {
     const kw = t.text;
     if (kw === ';') {
       this.next();
-    } else if (kw === 'input' || kw === 'output' || kw === 'inout' || NET_TYPES.has(kw)) {
+    } else if (kw === 'input' || kw === 'output' || kw === 'inout' || NET_TYPES.has(kw) || this.startsTypedDecl()) {
       if (this.scopes.length > 0 && (kw === 'input' || kw === 'output' || kw === 'inout')) {
         this.fail(t, 'Ports cannot be declared inside a generate block');
       }
@@ -1870,7 +2264,13 @@ class VerilogParser {
       do {
         const target = this.parseLValue();
         this.expect('=');
-        this.assigns.push({ target, expr: this.parseExpr() });
+        const expr = this.parseExpr();
+        this.checkWidth(target, expr);
+        for (const lv of target.parts ?? [target]) {
+          const sig = this.signals.get(lv.name);
+          if (sig?.explicitReg) this.warn(lv, `'${lv.name}' is a reg: drive it from an always block, or declare it as wire`);
+        }
+        this.assigns.push({ target, expr });
       } while (this.match(','));
       this.expect(';');
     } else if (kw === 'always' || kw === 'always_ff' || kw === 'always_comb' || kw === 'always_latch') {
@@ -1883,6 +2283,8 @@ class VerilogParser {
       this.parseGenerateFor();
     } else if (kw === 'if') {
       this.parseGenerateIf();
+    } else if (kw === 'case') {
+      this.parseGenerateCase();
     } else if (kw === 'begin') {
       this.parseGenerateBody('');
     } else if (GATES.has(kw)) {
@@ -1895,6 +2297,45 @@ class VerilogParser {
       this.fail(t, `Unknown module '${kw}': add its 'module ${kw} ... endmodule' to this file`);
     } else {
       this.fail(t, `Unsupported Verilog construct '${kw}'`);
+    }
+  }
+
+  /** `typedef ...`, `enum ...` or a declaration that uses a typedef name */
+  private startsTypedDecl(): boolean {
+    const kw = this.peek().text;
+    return kw === 'typedef' || kw === 'enum' || kw === 'struct' || (this.typedefs.has(kw) && this.peek(1).kind === 'ident');
+  }
+
+  private parseGenerateCase(): void {
+    const at = this.expect('case');
+    this.expect('(');
+    const value = this.constValue(this.parseExpr(), at, 'Generate conditions');
+    this.expect(')');
+    let taken = false;
+    let fallback = -1;
+    while (this.peek().kind !== 'eof' && this.peek().text !== 'endcase') {
+      let hit = false;
+      if (this.match('default')) {
+        this.match(':');
+        fallback = this.pos;
+        this.skipItem();
+        continue;
+      }
+      do {
+        hit = this.constValue(this.parseExpr(), at, 'Generate conditions') === value || hit;
+      } while (this.match(','));
+      this.expect(':');
+      if (hit && !taken) {
+        taken = true;
+        this.parseGenerateBody('');
+      } else this.skipItem();
+    }
+    const end = this.pos;
+    this.expect('endcase');
+    if (!taken && fallback >= 0) {
+      this.pos = fallback;
+      this.parseGenerateBody('');
+      this.pos = end + 1;
     }
   }
 
@@ -2233,13 +2674,25 @@ class VerilogParser {
     if (++this.ctx.instances.count > MAX_INSTANCES) this.fail(modTok, `Too many module instances (limit ${MAX_INSTANCES})`);
     const outer = this.scopes[this.scopes.length - 1]?.prefix ?? '';
     const instName = outer + this.expectIdent().text;
-    if (this.peek().text === '[') this.fail(this.peek(), 'Arrays of instances are not supported (use a generate loop)');
+    let range: { left: number; right: number } | null = null;
+    if (this.peek().text === '[') {
+      const at = this.next();
+      const left = this.constValue(this.parseExpr(), at, 'Instance array ranges');
+      this.expect(':');
+      const right = this.constValue(this.parseExpr(), at, 'Instance array ranges');
+      this.expect(']');
+      if (!(Math.abs(left - right) < MAX_INSTANCES)) this.fail(at, `Too many module instances (limit ${MAX_INSTANCES})`);
+      range = { left, right };
+    }
     this.expect('(');
     const named = new Map<string, { expr: ExprNode | null; at: Token }>();
     const positional: ExprNode[] = [];
+    let wildcard = false;
     if (!this.match(')')) {
       while (true) {
-        if (this.match('.')) {
+        if (this.match('.*') || (this.peek().text === '.' && this.peek(1).text === '*' && this.match('.') && this.match('*'))) {
+          wildcard = true;
+        } else if (this.match('.')) {
           const at = this.expectIdent();
           let expr: ExprNode | null;
           if (this.match('(')) {
@@ -2260,6 +2713,43 @@ class VerilogParser {
       }
     }
 
+    if (!range) {
+      this.elaborate(modTok, overrides, instName, named, positional, wildcard, null);
+      return;
+    }
+    const size = Math.abs(range.left - range.right) + 1;
+    const step = range.left >= range.right ? 1 : -1;
+    for (let k = 0; k < size; k++) {
+      if (k > 0 && ++this.ctx.instances.count > MAX_INSTANCES) this.fail(modTok, `Too many module instances (limit ${MAX_INSTANCES})`);
+      // the right-hand index of the range takes the lowest bits
+      this.elaborate(modTok, overrides, `${instName}_${range.right + k * step}`, new Map(named), positional, wildcard, { k, size });
+    }
+  }
+
+  /** The bits of a connection that element `k` of an instance array gets: its own share, or all of a port-sized signal */
+  private arrayShare(conn: ExprNode, port: VerilogPortDecl, element: { k: number; size: number }, at: Token): ExprNode {
+    const width = this.constEval.info(conn).w;
+    if (width === port.width) return conn;
+    const whole = conn.kind === 'ident' && this.signals.get(conn.name)?.depth === undefined;
+    if (width !== port.width * element.size || (!whole && conn.kind !== 'slice')) {
+      this.fail(at, `Port '${port.name}' needs a ${port.width}- or ${port.width * element.size}-bit signal, not ${width} bit(s)`);
+    }
+    const ref = conn as Extract<ExprNode, { kind: 'ident' | 'slice' }>;
+    const base = conn.kind === 'slice' ? conn.lsb : (this.signals.get(ref.name)?.lsb ?? 0);
+    const lsb = base + element.k * port.width;
+    const word = conn.kind === 'slice' ? conn.word : undefined;
+    return { kind: 'slice', name: ref.name, msb: lsb + port.width - 1, lsb, word };
+  }
+
+  private elaborate(
+    modTok: Token,
+    overrides: Map<string, number>,
+    instName: string,
+    named: Map<string, { expr: ExprNode | null; at: Token }>,
+    positional: ExprNode[],
+    wildcard: boolean,
+    element: { k: number; size: number } | null,
+  ): void {
     const child = new VerilogParser(
       this.ctx.modules.get(modTok.text)!,
       { ...this.ctx, depth: this.ctx.depth + 1 },
@@ -2270,6 +2760,30 @@ class VerilogParser {
     }
     if (positional.length > child.ports.length) this.fail(modTok, `Module '${modTok.text}' has only ${child.ports.length} ports`);
     child.warnings.forEach((w) => this.warn(w, w.message));
+    if (wildcard) {
+      for (const port of child.ports) {
+        const name = this.resolve(port.name);
+        if (!named.has(port.name) && this.signals.has(name)) named.set(port.name, { expr: { kind: 'ident', name }, at: modTok });
+      }
+    }
+    if (element) {
+      positional = [...positional];
+      child.ports.forEach((port, i) => {
+        const c = named.get(port.name);
+        if (c?.expr) named.set(port.name, { at: c.at, expr: this.arrayShare(c.expr, port, element, c.at) });
+        else if (positional[i]) positional[i] = this.arrayShare(positional[i]!, port, element, modTok);
+      });
+    }
+    for (const [i, port] of child.ports.entries()) {
+      const conn = named.size > 0 ? named.get(port.name)?.expr : positional[i];
+      if (!conn) {
+        if (port.direction === 'input') this.warn(modTok, `Input '${port.name}' of '${instName}' is not connected (reads as 0)`);
+        continue;
+      }
+      if (conn.kind === 'literal') continue;
+      const width = this.constEval.info(conn).w;
+      if (width !== port.width) this.warn(modTok, `Port '${port.name}' of '${instName}' is ${port.width} bit(s) but is connected to ${width}`);
+    }
 
     const prefix = `${instName}__`;
     const alias = new Map<string, string>();
@@ -2397,6 +2911,8 @@ class VerilogParser {
   private parseAlways(): AlwaysBlock {
     const kw = this.next();
     let sensitivity: 'comb' | 'edge' = 'comb';
+    /** Signals named in a level-sensitive list such as `@(a or b)` */
+    const listed = new Set<string>();
     const edges: Array<{ edge: 'posedge' | 'negedge'; signal: string }> = [];
 
     if (kw.text === 'always' || kw.text === 'always_ff') {
@@ -2418,7 +2934,7 @@ class VerilogParser {
               if (this.peek().text === '[' || sig.width !== 1) this.fail(id, 'An edge needs a 1-bit signal');
               edges.push({ edge: word, signal });
             } else {
-              this.expectIdent();
+              listed.add(this.resolve(this.expectIdent().text));
               if (this.peek().text === '[') while (this.peek().kind !== 'eof' && this.next().text !== ']');
             }
             if (this.match('or') || this.match(',')) continue;
@@ -2430,7 +2946,122 @@ class VerilogParser {
     }
 
     const body = this.parseStmt();
+    this.lintAlways(kw, sensitivity, listed, body);
     return { sensitivity, edges, body };
+  }
+
+  private lintAlways(at: Token, sensitivity: 'comb' | 'edge', listed: ReadonlySet<string>, body: StmtNode): void {
+    const targets = new Map<string, LValue[]>();
+    collectAssignedTargets(body, targets);
+    for (const [name, list] of targets) {
+      const sig = this.signals.get(name);
+      if (sig && sig.kind === 'wire' && !sig.scratch) this.warn(list[0]!, `'${name}' is assigned in an always block: declare it as reg`);
+    }
+    if (sensitivity === 'edge') {
+      const visit = (s: StmtNode): void => {
+        if (s.kind === 'assign' && !s.nonBlocking) {
+          for (const lv of s.target.parts ?? [s.target]) {
+            if (!this.signals.get(lv.name)?.scratch) this.blockingInEdge.set(lv.name, lv);
+          }
+        } else if (s.kind === 'block') s.stmts.forEach(visit);
+        else if (s.kind === 'if') {
+          visit(s.thenBranch);
+          if (s.elseBranch) visit(s.elseBranch);
+        } else if (s.kind === 'for' || s.kind === 'while' || s.kind === 'repeat') visit(s.body);
+        else if (s.kind === 'case') {
+          s.arms.forEach((a) => visit(a.body));
+          if (s.defaultBody) visit(s.defaultBody);
+        }
+      };
+      visit(body);
+      return;
+    }
+    if (at.text !== 'always_latch') {
+      const sure = alwaysAssigned(body, (e) => this.constEval.info(e).w);
+      for (const [name, list] of targets) {
+        const sig = this.signals.get(name);
+        if (sure.has(name) || !sig || sig.scratch || sig.depth !== undefined) continue;
+        this.warn(list[0]!, `'${name}' is not assigned on every path, so it holds its old value (inferred latch): add an else / default`);
+      }
+    }
+    if (listed.size > 0) {
+      const reads = new Set<string>();
+      stmtReads(body, reads);
+      const missing = [...reads].filter((n) => !listed.has(n) && !targets.has(n) && !this.signals.get(n)?.scratch);
+      if (missing.length > 0) this.warn(at, `Sensitivity list is missing ${missing.join(', ')} (use @(*))`);
+    }
+  }
+
+  /** Warns when a value wider than its target is cut off; unsized numbers count only the bits they need */
+  private checkWidth(target: LValue, expr: ExprNode): void {
+    const need = (e: ExprNode): number => {
+      switch (e.kind) {
+        case 'literal':
+          return e.fill ? 0 : e.signed && e.width >= 32 ? (e.value < 0 ? 0 : e.value.toString(2).length) : e.width;
+        case 'ident':
+          return this.signals.get(e.name)?.scratch ? 0 : this.constEval.info(e).w;
+        case 'binary':
+          if (e.op === '<<' || e.op === '>>' || e.op === '<<<' || e.op === '>>>' || e.op === '**') return need(e.left);
+          if (['+', '-', '*', '/', '%', '&', '|', '^', '~^'].includes(e.op)) return Math.max(need(e.left), need(e.right));
+          return 1;
+        case 'ternary':
+          return Math.max(need(e.thenExpr), need(e.elseExpr));
+        case 'unary':
+          return e.op === '~' || e.op === '-' || e.op === '+' || e.op === '$signed' || e.op === '$unsigned' ? need(e.arg) : 1;
+        default:
+          return this.constEval.info(e).w;
+      }
+    };
+    const width = (lv: LValue): number => {
+      if (lv.parts) return lv.parts.reduce((a, p) => a + width(p), 0);
+      const sig = this.signals.get(lv.name);
+      if (!sig || sig.scratch) return Infinity;
+      if (lv.msb !== undefined) return lv.msb - lv.lsb! + 1;
+      if (lv.base !== undefined) return lv.width!;
+      if (lv.index !== undefined && (sig.depth === undefined || lv.word !== undefined)) return 1;
+      return sig.width;
+    };
+    const have = width(target);
+    const want = need(expr);
+    const name = target.parts ? 'the concatenation' : `'${target.name}'`;
+    if (want > have) this.warn(target, `Width mismatch: a ${want}-bit value is cut to the ${have} bit(s) of ${name}`);
+  }
+
+  /** Checks that need the whole flattened design: undriven signals and blocking assignments that others see */
+  private lintDesign(): void {
+    const driven = new Set<string>();
+    const read = new Set<string>();
+    const writes = new Map<string, LValue[]>();
+    for (const a of this.assigns) {
+      collectAssignedTargets({ kind: 'assign', target: a.target, expr: a.expr, nonBlocking: false }, writes);
+      exprReads(a.expr, read);
+      lvalueReads(a.target, read);
+    }
+    for (const s of [...this.alwaysBlocks.map((b) => b.body), ...this.declInits, ...this.initials]) {
+      collectAssignedTargets(s, writes);
+      stmtReads(s, read);
+    }
+    for (const name of writes.keys()) driven.add(name);
+    for (const [name, sig] of this.signals) {
+      if (sig.scratch || name.includes('__') || name.includes('$') || driven.has(name)) continue;
+      if (sig.direction === 'output') this.warn({ line: sig.line }, `Output '${name}' is never driven`);
+      else if (sig.direction === 'internal' && read.has(name)) this.warn({ line: sig.line }, `'${name}' is read but never driven`);
+    }
+    for (const [name, at] of this.blockingInEdge) {
+      const users = this.alwaysBlocks.filter((b) => {
+        const r = new Set<string>();
+        const w = new Map<string, LValue[]>();
+        stmtReads(b.body, r);
+        collectAssignedTargets(b.body, w);
+        return r.has(name) || w.has(name);
+      }).length;
+      const outside = this.signals.get(name)?.direction !== 'internal' || this.assigns.some((a) => {
+        const r = new Set<string>();
+        exprReads(a.expr, r);
+        return r.has(name);
+      });
+      if (users > 1 || outside) this.warn(at, `Use '<=' for '${name}' in a clocked block ('=' can behave differently on a real chip)`);
+    }
   }
 
   private parseStmt(): StmtNode {
@@ -2452,14 +3083,22 @@ class VerilogParser {
         this.scopes.push({ names: new Map(), prefix: `${outer}${label || 'blk'}${++this.blockCount}$` });
         const stmts: StmtNode[] = [];
         while (this.peek().kind !== 'eof' && this.peek().text !== 'end') {
-          if (NET_TYPES.has(this.peek().text)) stmts.push(...this.parseDeclaration());
+          if (this.peek().text === 'endmodule') break;
+          if (NET_TYPES.has(this.peek().text) || this.startsTypedDecl()) stmts.push(...this.parseDeclaration());
           else stmts.push(this.parseStmt());
         }
-        this.expect('end');
+        if (this.peek().text !== 'end') this.fail(t, `Missing 'end' for the 'begin' on line ${t.line}`);
+        this.next();
         if (this.match(':')) this.expectIdent();
         this.scopes.pop();
         return { kind: 'block', stmts };
       }
+      case 'break':
+      case 'continue':
+        if (this.loopDepth === 0) this.fail(t, `'${t.text}' is only allowed inside a loop`);
+        this.next();
+        this.expect(';');
+        return { kind: 'jump', to: t.text };
       case 'unique':
       case 'unique0':
       case 'priority':
@@ -2494,7 +3133,7 @@ class VerilogParser {
         this.expect(';');
         const step = this.parseSimpleAssign();
         this.expect(')');
-        const body = this.parseStmt();
+        const body = this.parseLoopBody();
         if (declared) this.scopes.pop();
         return { kind: 'for', init, cond, step, body };
       }
@@ -2504,7 +3143,7 @@ class VerilogParser {
         this.expect('(');
         const e = this.parseExpr();
         this.expect(')');
-        const body = this.parseStmt();
+        const body = this.parseLoopBody();
         return t.text === 'while' ? { kind: 'while', cond: e, body } : { kind: 'repeat', count: e, body };
       }
       case 'case':
@@ -2517,6 +3156,7 @@ class VerilogParser {
         const arms: Array<{ matches: ExprNode[]; body: StmtNode }> = [];
         let defaultBody: StmtNode | null = null;
         while (this.peek().kind !== 'eof' && this.peek().text !== 'endcase') {
+          if (this.peek().text === 'endmodule' || this.peek().text === 'end') break;
           if (this.match('default')) {
             this.match(':');
             defaultBody = this.parseStmt();
@@ -2529,7 +3169,8 @@ class VerilogParser {
             arms.push({ matches, body: this.parseStmt() });
           }
         }
-        this.expect('endcase');
+        if (this.peek().text !== 'endcase') this.fail(t, `Missing 'endcase' for the '${t.text}' on line ${t.line}`);
+        this.next();
         return { kind: 'case', mode: t.text, expr, arms, defaultBody };
       }
     }
@@ -2541,7 +3182,15 @@ class VerilogParser {
 
     const stmt = this.parseSimpleAssign(true);
     this.expect(';');
+    if (stmt.kind === 'assign') this.checkWidth(stmt.target, stmt.expr);
     return stmt;
+  }
+
+  private parseLoopBody(): StmtNode {
+    this.loopDepth++;
+    const body = this.parseStmt();
+    this.loopDepth--;
+    return body;
   }
 
   private parseSystemTask(): StmtNode {
@@ -2557,17 +3206,68 @@ class VerilogParser {
         this.expect(')');
       }
       this.expect(';');
-      return { kind: 'display', newline: t.text !== '$write', args };
+      const when = t.text === '$monitor' ? 'monitor' : t.text === '$strobe' ? 'strobe' : undefined;
+      return { kind: 'display', newline: t.text !== '$write', args, when };
     }
+    if (t.text === '$readmemh' || t.text === '$readmemb') return this.parseReadmem(t);
     if (this.peek().text === '(') this.skipParens();
     this.expect(';');
-    this.warn(
-      t,
-      t.text.startsWith('$readmem')
-        ? `${t.text} is ignored (there are no files here): fill the memory in an initial block`
-        : `${t.text} is ignored`,
-    );
+    this.warn(t, `${t.text} is ignored`);
     return nothing;
+  }
+
+  /**
+   * `$readmemh("0A FF @8 3C", mem [, start [, end]])`: there are no files here, so the string holds the data itself,
+   * written like the contents of a .hex / .mem file. `{"..", ".."}` splits long data over lines.
+   */
+  private parseReadmem(t: Token): StmtNode {
+    const hex = t.text === '$readmemh';
+    this.expect('(');
+    const braces = this.match('{');
+    let text = '';
+    do {
+      if (this.peek().kind !== 'str') this.fail(this.peek(), `${t.text} takes the data as a string: ${t.text}("0 1 1 0", mem)`);
+      text += `${this.next().text.slice(1)} `;
+    } while (braces && this.match(','));
+    if (braces) this.expect('}');
+    this.expect(',');
+    const id = this.expectIdent();
+    const name = this.resolve(id.text);
+    const mem = this.signals.get(name);
+    if (mem?.depth === undefined) this.fail(id, `${t.text} needs a memory, such as 'reg [7:0] ${id.text} [0:15]'`);
+    const bounds: number[] = [];
+    while (bounds.length < 2 && this.match(',')) bounds.push(this.constValue(this.parseExpr(), t, `${t.text} addresses`));
+    this.expect(')');
+    this.expect(';');
+
+    if (/^\s*[\w\-./\\:]*\.[A-Za-z]\w*\s*$/.test(text)) {
+      this.warn(t, `${t.text} cannot read files, so '${mem.name}' is not loaded: put the data in the string, e.g. ${t.text}("0 1 1 0", ${id.text})`);
+      return { kind: 'block', stmts: [] };
+    }
+    const first = mem.base ?? 0;
+    const last = first + mem.depth! - 1;
+    const end = bounds[1] ?? last;
+    let address = bounds[0] ?? first;
+    const word = hex ? /^[0-9a-fxz?_]+$/i : /^[01xz?_]+$/i;
+    const stmts: StmtNode[] = [];
+    for (const item of text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' ').split(/\s+/)) {
+      if (!item) continue;
+      if (/^@[0-9a-f]+$/i.test(item)) {
+        address = Number.parseInt(item.slice(1), 16);
+        continue;
+      }
+      if (!word.test(item)) this.fail(t, `'${item}' is not a ${hex ? 'hex' : 'binary'} word in ${t.text}`);
+      if (address < first || address > last || address > end) {
+        this.fail(t, `${t.text} data does not fit: address ${address} is outside '${id.text}' (${first} to ${Math.min(last, end)})`);
+      }
+      // x / z digits read as 0
+      const digits = item.replace(/_/g, '').replace(/[xz?]/gi, '0');
+      const value = Number(BigInt(`${hex ? '0x' : '0b'}${digits}`) & maskOf(mem.width));
+      const index: ExprNode = { kind: 'literal', value: address++, width: 32, signed: true };
+      const expr: ExprNode = { kind: 'literal', value, width: mem.width };
+      stmts.push({ kind: 'assign', target: { name, index, line: t.line, col: t.col }, expr, nonBlocking: false });
+    }
+    return { kind: 'block', stmts };
   }
 
   private parseTaskCall(): StmtNode {
@@ -2642,6 +3342,7 @@ class VerilogParser {
   /** `name`, `name[i]`, `name[a:b]`, `name[base +: w]`, and `mem[i]` followed by any of those */
   private parseSelect(name: string, at: Token): ExprNode {
     const sig = this.signals.get(name)!;
+    if (sig.fields && sig.depth === undefined && this.peek().text === '.') return this.parseMember(name, at, sig.fields);
     if (this.peek().text !== '[') {
       if (sig.depth !== undefined) this.fail(at, `Memory '${at.text}' needs an index`);
       return { kind: 'ident', name };
@@ -2651,6 +3352,7 @@ class VerilogParser {
       this.next();
       const index = this.parseExpr();
       this.expect(']');
+      if (sig.fields && this.peek().text === '.') return this.parseMember(name, at, sig.fields, index);
       if (this.peek().text !== '[') return { kind: 'index', name, index };
       word = index;
     }
@@ -2671,6 +3373,11 @@ class VerilogParser {
     }
     this.expect(']');
     if (this.peek().text === '[') this.fail(this.peek(), 'Too many indices');
+    const picked =
+      out.kind === 'slice' ? [out.msb, out.lsb] : out.kind === 'index' && this.isConst(out.index) ? [this.constEval.num(out.index)] : [];
+    if (picked.some((b) => b < sig.lsb || b > sig.msb)) {
+      this.warn(at, `Bit ${picked.join(':')} is outside '${at.text}'[${sig.msb}:${sig.lsb}]`);
+    }
     return out;
   }
 
@@ -2689,12 +3396,43 @@ class VerilogParser {
     const ops = PRECEDENCE[level];
     if (!ops) return this.parseUnary();
     let left = this.parseBinary(level + 1);
+    if (ops.includes('<') && this.match('inside')) left = this.parseInside(left);
     while (this.peek().kind === 'sym' && ops.includes(this.peek().text)) {
       const text = this.next().text;
       const op = (text === '^~' ? '~^' : text) as BinaryOp;
       left = { kind: 'binary', op, left, right: this.parseBinary(level + 1) };
     }
     return left;
+  }
+
+  /** `x inside {1, 3, [5:7]}` becomes an OR of comparisons */
+  private parseInside(value: ExprNode): ExprNode {
+    this.expect('{');
+    const tests: ExprNode[] = [];
+    do {
+      if (this.match('[')) {
+        const low = this.parseExpr();
+        this.expect(':');
+        const high = this.parseExpr();
+        this.expect(']');
+        const above: ExprNode = { kind: 'binary', op: '>=', left: value, right: low };
+        tests.push({ kind: 'binary', op: '&&', left: above, right: { kind: 'binary', op: '<=', left: value, right: high } });
+      } else tests.push({ kind: 'binary', op: '==', left: value, right: this.parseExpr() });
+    } while (this.match(','));
+    this.expect('}');
+    return tests.reduce((left, right) => ({ kind: 'binary', op: '||', left, right }));
+  }
+
+  /** `8'(x)` or `WIDTH'(x)`; returns `size` itself when no cast follows */
+  private parseCast(size: ExprNode, at: Token): ExprNode {
+    if (this.peek().text !== "'" || this.peek(1).text !== '(') return size;
+    this.next();
+    this.next();
+    const arg = this.parseExpr();
+    this.expect(')');
+    const width = this.constValue(size, at, 'Cast sizes');
+    if (!(width >= 1 && width <= MAX_VECTOR_BITS)) this.fail(at, `A cast size must be 1 to ${MAX_VECTOR_BITS}`);
+    return { kind: 'cast', width, arg };
   }
 
   private parseUnary(): ExprNode {
@@ -2712,8 +3450,9 @@ class VerilogParser {
     if (t.kind === 'num') {
       this.next();
       try {
-        return parseVerilogNumber(t.text);
+        return this.parseCast(parseVerilogNumber(t.text), t);
       } catch (err) {
+        if (err instanceof VerilogSyntaxError) throw err;
         return this.fail(t, err instanceof Error ? err.message : String(err));
       }
     }
@@ -2789,7 +3528,7 @@ class VerilogParser {
             // the reduction makes the result exactly one bit wide
             return { kind: 'unary', op: '|', arg: { kind: 'binary', op: '&', left: shifted, right: one } };
           }
-          return literal;
+          return this.parseCast(literal, t);
         }
         if (this.peek().text === '(' && this.functions.has(t.text)) {
           this.next();
@@ -2806,10 +3545,11 @@ class VerilogParser {
         }
       }
       const name = local ?? t.text;
+      if (this.peek().text === "'") this.fail(t, "Type casts like signed'(x) are not supported (use $signed or 8'(x))");
       if (!this.signals.has(name)) {
         this.fail(t, this.peek().text === '(' ? `Unknown function '${t.text}' (declare functions above their first use)` : `Undeclared signal '${t.text}'`);
       }
-      if (this.peek().text === '.') this.fail(t, 'Hierarchical names are not supported');
+      if (this.peek().text === '.' && !this.signals.get(name)!.fields) this.fail(t, 'Hierarchical names are not supported');
       return this.parseSelect(name, t);
     }
 
@@ -2949,7 +3689,7 @@ export class FpgaInstance {
     this.zState.clear();
     this.prevEdgeSignals.clear();
     this.interp.ext.clear();
-    this.interp.log.length = 0;
+    this.interp.clearOutput();
     this.primed = false;
     for (const [name, sig] of this.compiled.signals) {
       this.state.set(name, 0);
@@ -3093,6 +3833,7 @@ export class FpgaInstance {
       this.settle();
       if (this.edgeBlocks.length === 0) break;
     }
+    this.interp.flush();
 
     // Export output and active inout port states
     const outPins: Record<string, LogicValue> = {};

@@ -1,3 +1,5 @@
+import { componentTypeToArchId } from '../engine/mcu/registry.ts';
+import { compilePython } from '../python/compile.ts';
 import { part, type Lesson, type LessonPart } from './types.ts';
 
 const f = (v: number, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : '?');
@@ -56,6 +58,37 @@ void loop() {
 }
 `;
 
+const SERIAL = `void setup() {
+  Serial.begin(115200);
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  if (Serial.available() > 0) {
+    char c = Serial.read();
+    if (c == '1') digitalWrite(13, HIGH);
+    if (c == '0') digitalWrite(13, LOW);
+    Serial.print("got ");
+    Serial.println(c);
+  }
+}
+`;
+
+const PYTHON = `from machine import Pin
+import time
+
+led = Pin("D13", Pin.OUT)
+while True:
+    led.toggle()
+    time.sleep(0.2)
+`;
+
+/** A board running the Python script: the C translation plus the source, so the editor opens in Python mode. */
+const pythonParts = () => {
+  const [board, ...rest] = blinkParts(compilePython(PYTHON, componentTypeToArchId('mcu_rv32', {})).code);
+  return [{ ...board!, props: { ...board!.props, python: PYTHON } }, ...rest];
+};
+
 const blinkParts = (code: string) => [mcu(code), res('r1', 'R 330', 330, 360, 340), led(460, 400), gnd(460, 500)];
 const blinkNets = [['mcu.d13', 'r1.a'], ['r1.b', 'led.a'], ['led.k', 'gnd.gnd', 'mcu.gnd']];
 const potPart = () => part('pot', 'potentiometer', 'POT', 0, 520, { resistance: 10000, wiper: 0.5 });
@@ -67,16 +100,16 @@ export const ADVANCED_LESSONS: Lesson[] = [
     title: 'Blink with code',
     topic: 'microcontroller Arduino',
     goal: 'Write a program that blinks an LED on pin D13.',
-    steps: ['Press "Show code".', 'Change the two delay values and press Run.'],
+    steps: ['Press "Show code".', 'Change the two delay values (up to 900 ms) and press Compile & Run.'],
     observe: ['The LED turns on and off at the speed set in the code.'],
     speed: 1,
     parts: blinkParts(BLINK),
     nets: blinkNets,
     probes: [['D13', 'mcu:d13']],
     *check(b) {
-      const s = yield* b.sample(0.6, 60, () => b.lit('led'));
+      const s = yield* b.sample(3, 300, () => b.lit('led'));
       const flips = s.filter((v, i) => i > 0 && v !== s[i - 1]).length;
-      b.expect('The LED keeps blinking', flips >= 3, `${flips} changes in 0.6 s`);
+      b.expect('The LED keeps blinking', flips >= 3, `${flips} changes in 3 s`);
     },
   },
   {
@@ -105,7 +138,7 @@ export const ADVANCED_LESSONS: Lesson[] = [
     title: 'Read a sensor value',
     topic: 'microcontroller analog serial',
     goal: 'Read a voltage with analogRead and print it to the serial monitor.',
-    steps: ['Select the potentiometer and move its wiper.', 'Watch the serial output.'],
+    steps: ['Select the potentiometer and move its wiper.', 'Press "Show code" and watch the serial monitor.'],
     observe: ['The number goes from 0 to 1023.', 'Above 512 the LED turns on.'],
     speed: 1,
     parts: [...blinkParts(ANALOG), potPart()],
@@ -141,6 +174,47 @@ export const ADVANCED_LESSONS: Lesson[] = [
       yield* b.run(0.05);
       const high = b.mcu('mcu')?.pwmDuty[9] ?? NaN;
       b.expect('Duty follows the knob', high > low + 80, `duty ${f(low, 0)} then ${f(high, 0)}`);
+    },
+  },
+  {
+    id: 'mcu-serial',
+    level: 'advanced',
+    title: 'Control a pin from the serial monitor',
+    topic: 'microcontroller serial input',
+    goal: 'Send characters to a program and let it switch an LED.',
+    steps: ['Press "Show code".', 'Type 1 in the box under the serial monitor and press Send.', 'Send 0.'],
+    observe: ['1 turns the LED on, 0 turns it off.', 'The program answers with the character it got.'],
+    speed: 1,
+    parts: blinkParts(SERIAL),
+    nets: blinkNets,
+    probes: [['D13', 'mcu:d13']],
+    *check(b) {
+      yield* b.run(0.05);
+      b.send('mcu', '1\n');
+      yield* b.run(0.1);
+      b.expect('Sending 1 lights the LED', b.lit('led'));
+      b.send('mcu', '0\n');
+      yield* b.run(0.1);
+      b.expect('Sending 0 turns it off', !b.lit('led'));
+      b.expect('The program answers', b.uart('mcu').includes('got 1'));
+    },
+  },
+  {
+    id: 'mcu-python',
+    level: 'advanced',
+    title: 'Blink with Python',
+    topic: 'microcontroller MicroPython',
+    goal: 'Write the blink program in MicroPython instead of C.',
+    steps: ['Press "Show code". The Python button is already on.', 'Change the sleep time (up to 0.9) and press Compile & Run.'],
+    observe: ['The LED toggles each time the sleep ends.'],
+    speed: 1,
+    parts: pythonParts(),
+    nets: blinkNets,
+    probes: [['D13', 'mcu:d13']],
+    *check(b) {
+      const s = yield* b.sample(3, 300, () => b.lit('led'));
+      const flips = s.filter((v, i) => i > 0 && v !== s[i - 1]).length;
+      b.expect('The LED keeps blinking', flips >= 3, `${flips} changes in 3 s`);
     },
   },
 ];

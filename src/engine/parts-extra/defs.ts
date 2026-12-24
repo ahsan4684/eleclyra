@@ -111,6 +111,10 @@ chip('ic_74hc240', '74HC240', 'Octal inverting tri-state buffer', 'oe1:1OE/< aa0
 chip('ic_74hc194', '74HC194', '4-bit bidirectional shift register', 'mr:MR/< dsr< d0< d1< d2< d3< dsl< gnd!', 'vcc! q0> q1> q2> q3> clk:CP< s1< s0<', 'counter4');
 chip('ic_cd4020', 'CD4020', '14-stage ripple counter', 'q12> q13> q14> q6> q5> q7> q4> gnd:VSS!', 'vcc:VDD! q11> q10> q8> q9> rst< clk< q1>', 'counter4');
 chip('ic_cd4024', 'CD4024', '7-stage ripple counter', 'clk< rst< q7> q6> q5> q4> gnd:VSS!', 'vcc:VDD! nc3:NC~ q1> q2> nc2:NC~ q3> nc1:NC~', 'counter4');
+part('ic_cd4060', 'CD4060', 'CD4060 14-stage ripple counter with oscillator', 'dig_gate_pkg', 'DIP-16',
+  '14-stage binary counter with on-chip RC oscillator. RC: timing capacitor on CTC, resistor on RTC, series resistor on RS, other ends joined (f = 1/(2.2 RT CT)). A crystal is not solved from the circuit: set its frequency in crystalHz. Or drive RS with a clock.',
+  'q12> q13> q14> q6> q5> q7> q4> gnd:VSS!', 'vcc:VDD! q10> q8> q9> rst< rs:RS< rtc:RTC> ctc:CTC>',
+  { type: 'counter4', cat: 'digital', props: { vdd: 5, crystalHz: 0 } });
 
 // ------------------------------------------------ I2C modules --------------------------------------------------
 const I2C = 'scl< sda=';
@@ -211,6 +215,55 @@ part('vibration_motor', 'VIB-COIN', 'Vibration Motor Module (Coin Motor)', 'mot_
   cat: 'motor',
   props: { vdd: 5 },
   aliases: ['vibration motor', 'haptic motor', 'coin motor', 'buzz motor'],
+});
+part('mq135_gas', 'MQ-135', 'MQ-135 Air Quality Gas Sensor Module', 'if_sensor_env', 'Module', 'Air quality (NH3, NOx, alcohol, CO2 and smoke): AO rises with the gas level; DO goes low above the trimmer threshold. Warm-up time is not modelled.', PWR, AODO, {
+  props: { levelPct: 5, threshold: 40 },
+  schemas: [level('levelPct', 'Gas Level'), THRESHOLD],
+  aliases: ['air quality sensor', 'co2 sensor', 'ammonia sensor', 'gas detector'],
+});
+part('mq7_co', 'MQ-7', 'MQ-7 Carbon Monoxide Gas Sensor Module', 'if_sensor_env', 'Module', 'Carbon monoxide sensor: AO rises with the CO level; DO goes low above the trimmer threshold. The heater cycle is not modelled.', PWR, AODO, {
+  props: { levelPct: 2, threshold: 35 },
+  schemas: [level('levelPct', 'CO Level'), THRESHOLD],
+  aliases: ['co sensor', 'carbon monoxide sensor', 'co detector'],
+});
+
+for (const [id, mpn, gas, aliases] of [
+  ['mq3_alcohol', 'MQ-3', 'Alcohol', ['alcohol sensor', 'breathalyzer']],
+  ['mq4_methane', 'MQ-4', 'Methane (CNG)', ['methane sensor', 'natural gas sensor']],
+  ['mq5_lpg', 'MQ-5', 'LPG / Natural Gas', ['lpg sensor', 'town gas sensor']],
+  ['mq8_h2', 'MQ-8', 'Hydrogen', ['hydrogen sensor', 'h2 sensor']],
+  ['mq9_co_gas', 'MQ-9', 'CO / Combustible Gas', ['combustible gas sensor']],
+] as const) {
+  part(id, mpn, `${mpn} ${gas} Gas Sensor Module`, 'if_sensor_env', 'Module', `${gas} sensor: AO rises with the gas level; DO goes low above the trimmer threshold. Heater warm-up is not modelled.`, PWR, AODO, {
+    props: { levelPct: 3, threshold: 40 },
+    schemas: [level('levelPct', 'Gas Level'), THRESHOLD],
+    aliases: [...aliases],
+  });
+}
+part('water_tds', 'SEN0244', 'Gravity TDS Water Quality Sensor', 'if_sensor_env', 'Module', 'Analog TDS meter: AO is 0 to 2.3 V for 0 to 1000 ppm at 25 C (the board\'s cubic calibration curve).', PWR, 'ao:A$', {
+  props: { ppm: 150 },
+  schemas: [range('ppm', 'Dissolved Solids', 'ppm', 0, 1000, 10)],
+  aliases: ['tds sensor', 'tds meter', 'water quality'],
+});
+part('water_turbidity', 'SEN0189', 'Turbidity Sensor Module', 'if_sensor_env', 'Module', 'Analog output about 4.1 V (on 5 V) in clear water, falling as the water gets cloudier (NTU).', PWR, 'ao:A$', {
+  props: { ntu: 0 },
+  schemas: [range('ntu', 'Turbidity', 'NTU', 0, 3000, 50)],
+  aliases: ['turbidity sensor', 'ts-300b'],
+});
+part('water_flow', 'YF-S201', 'YF-S201 Water Flow Sensor (Hall)', 'if_sensor_env', 'G1/2 inline', 'Hall turbine flow meter: OUT is a square wave of 7.5 Hz per litre per minute.', PWR, 'out:SIG>', {
+  props: { vdd: 5, flowLpm: 0, simStepUs: 500 },
+  schemas: [range('flowLpm', 'Flow', 'L/min', 0, 30, 0.5)],
+  aliases: ['flow sensor', 'flow meter', 'water meter'],
+});
+part('temt_guva_uv', 'GUVA-S12SD', 'GUVA-S12SD UV Sensor Module', 'if_sensor_env', 'Module', 'Analog ultraviolet sensor: OUT is about 0.1 V per UV index step.', PWR, 'out:OUT$', {
+  props: { uvIndex: 1 },
+  schemas: [range('uvIndex', 'UV Index', '', 0, 11, 0.5)],
+  aliases: ['uv sensor', 'ultraviolet sensor'],
+});
+part('vibration_sw520', 'SW-520D', 'SW-520D Tilt Switch Module', 'if_sensor_elec', 'Module', 'Ball tilt switch with comparator: DO is low while upright and goes high when tilted.', PWR, 'out:DO>', {
+  props: { tilted: false },
+  schemas: [bool('tilted', 'Tilted')],
+  aliases: ['tilt sensor', 'ball switch'],
 });
 
 export const EXTRA_DEVICE_IDS: ReadonlySet<string> = new Set(EXTRA_PARTS.map((p) => p.def.deviceId));

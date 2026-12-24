@@ -82,7 +82,7 @@ export function ComponentPalette() {
   const setTool = useCircuitStore((s) => s.setTool);
   const setShowPalette = useCircuitStore((s) => s.setShowPalette);
   const setShowCustomIcStudio = useCircuitStore((s) => s.setShowCustomIcStudio);
-  const registerCustomIc = useCircuitStore((s) => s.registerCustomIc);
+  const importCustomIc = useCircuitStore((s) => s.importCustomIc);
   const deleteCustomIc = useCircuitStore((s) => s.deleteCustomIc);
 
   // Spin up FlexSearch catalog Web Worker cleanly on mount
@@ -156,8 +156,7 @@ export function ComponentPalette() {
   const handleIcText = (txt: string, fileName?: string) => {
     try {
       const ic = parseCustomIcFile(txt);
-      registerCustomIc(ic);
-      setTool('place', 'custom_ic', ic.id);
+      setTool('place', 'custom_ic', importCustomIc(ic));
       setIcStatus(`Loaded ${ic.name} (${ic.packageType.toUpperCase()})`);
     } catch (err) {
       setIcStatus(err instanceof Error ? err.message : `Invalid .ic.json (${fileName ?? 'file'})`);
@@ -264,7 +263,7 @@ export function ComponentPalette() {
     >
       {/* Top Header + Search Bar */}
       <div className="border-b border-slate-800/80 p-2.5">
-        <div className="mb-2 flex items-center justify-between gap-1.5 whitespace-nowrap">
+        <div className="mb-2 flex items-center justify-between gap-1 whitespace-nowrap">
           <button
             type="button"
             onClick={() => setShowPalette(false)}
@@ -274,14 +273,14 @@ export function ComponentPalette() {
           >
             <PanelLeftClose className="h-4 w-4" />
           </button>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-bold tracking-widest text-slate-300 uppercase">
+          <div className="flex min-w-0 items-center gap-1">
+            <span className="text-[11px] font-bold tracking-wide text-slate-300 uppercase">
               Library
             </span>
             <span
               data-testid="catalog-count-badge"
               className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300 tabular-nums"
-              title={`${ALL_SUBCATEGORIES.length} subcategories indexed via FlexSearch Worker`}
+              title={`Parts in the library, in ${ALL_SUBCATEGORIES.length} groups`}
             >
               {searchResult.totalCatalogCount.toLocaleString()} parts
             </span>
@@ -298,7 +297,8 @@ export function ComponentPalette() {
             <button
               type="button"
               onClick={() => setShowCustomIcStudio(true)}
-              className="flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+              title="Design your own chip"
+              className="flex shrink-0 items-center gap-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 px-1 py-0.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
             >
               <Plus className="h-3 w-3" /> Custom IC
             </button>

@@ -43,6 +43,36 @@ function ripple(stages: number, pins: number[]): Model {
   };
 }
 
+/**
+ * CD4060: RTC = NOR(RS, RST) and CTC = NOT RTC, so an external R/C network oscillates in the circuit solver.
+ * The counter advances on falling edges of RS. A crystal cannot be resolved by the logic engine, so
+ * `crystalHz` > 0 counts that frequency from absolute time instead.
+ */
+function oscillatorCounter(pins: number[]): Model {
+  const counter = ripple(14, pins);
+  return {
+    outs: [...counter.outs, 'rtc', 'ctc'],
+    run: (io) => {
+      const rst = io.h('rst');
+      const hz = Number(io.ctx.props.crystalHz) || 0;
+      let osc: boolean;
+      let fall: boolean;
+      if (hz > 0) {
+        if (rst || io.r.t0 === undefined) io.r.t0 = io.ctx.t;
+        const cycles = (io.ctx.t - io.r.t0) * hz;
+        osc = !rst && cycles % 1 < 0.5;
+        io.r.q = Math.floor(cycles) % (1 << 14);
+        fall = false;
+      } else {
+        fall = io.fall('rs');
+        osc = io.h('rs');
+      }
+      const out = counter.run({ ...io, h: (p) => p === 'rst' && rst, fall: () => fall });
+      return { ...out, rtc: bit(!rst && !osc), ctc: bit(rst || osc) };
+    },
+  };
+}
+
 /** NEC command codes of the common 21-key "car MP3" infrared remote (device address 0x00) */
 export const IR_REMOTE_KEYS: Array<[label: string, code: number]> = [
   ['CH-', 0x45], ['CH', 0x46], ['CH+', 0x47], ['PREV', 0x44], ['NEXT', 0x40], ['PLAY', 0x43], ['VOL-', 0x07],
@@ -161,6 +191,17 @@ export const LOGIC_MODELS: Record<string, Model> = {
   },
   ic_cd4020: ripple(14, [1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
   ic_cd4024: ripple(7, [1, 2, 3, 4, 5, 6, 7]),
+  ic_cd4060: oscillatorCounter([4, 5, 6, 7, 8, 9, 10, 12, 13, 14]),
+  water_flow: {
+    outs: ['out'],
+    run: (io) => {
+      // Phase is accumulated so that changing the flow does not jump the waveform
+      const hz = 7.5 * Math.max(0, Number(io.ctx.props.flowLpm) || 0);
+      io.r.phase = ((io.r.phase ?? 0) + (io.ctx.t - (io.r.last ?? io.ctx.t)) * hz) % 1;
+      io.r.last = io.ctx.t;
+      return { out: bit(hz > 0 && io.r.phase >= 0.5) };
+    },
+  },
   ir_remote_rx: {
     outs: ['out'],
     run: (io) => {

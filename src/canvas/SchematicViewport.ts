@@ -93,6 +93,13 @@ export class SchematicViewport {
     | { kind: 'pot'; compId: string }
     | { kind: 'pushbutton'; compId: string } = null;
 
+  /** Fingers on the canvas; two of them pinch-zoom and pan */
+  private touches = new Map<number, Point>();
+  private pinching = false;
+  /** A part placed by touch waits for the finger to lift, so a pinch never drops one */
+  private pendingTouchPlace: Point | null = null;
+  private draftBeforeTouch: { points: Point[]; preferHorizontal: boolean } | null = null;
+
   private draftWire: { points: Point[]; preferHorizontal: boolean } | null = null;
   private marqueeRect: { x1: number; y1: number; x2: number; y2: number } | null = null;
   private hoveredCompId: string | null = null;
@@ -258,6 +265,14 @@ export class SchematicViewport {
 
   private onPointerDown = (e: PointerEvent) => {
     this.canvas.focus();
+    if (e.pointerType === 'touch') {
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.touches.size > 1) {
+        this.startPinch();
+        return;
+      }
+      this.draftBeforeTouch = this.draftWire;
+    }
     const doc = this.cb.getDocument();
     const rect = this.canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -298,7 +313,8 @@ export class SchematicViewport {
     if (tool === 'place' && placingType) {
       const snapped = snapPoint(world);
       this.autoFit = false;
-      this.cb.onAddComponent(placingType, snapped.x, snapped.y, this.placeRotation);
+      if (e.pointerType === 'touch') this.pendingTouchPlace = snapped;
+      else this.cb.onAddComponent(placingType, snapped.x, snapped.y, this.placeRotation);
       return;
     }
 
@@ -398,7 +414,7 @@ export class SchematicViewport {
       if (e.shiftKey) {
         if (sel.has(compHit.id)) sel.delete(compHit.id);
         else sel.add(compHit.id);
-        this.cb.onSelect(Array.from(sel), []);
+        this.cb.onSelect(Array.from(sel), Array.from(this.cb.getSelectedWireIds()));
       } else if (!sel.has(compHit.id)) {
         sel.clear();
         sel.add(compHit.id);
@@ -421,7 +437,13 @@ export class SchematicViewport {
     }
 
     if (wireHit) {
-      this.cb.onSelect([], [wireHit.wire.id]);
+      if (e.shiftKey) {
+        const wires = new Set(this.cb.getSelectedWireIds());
+        if (!wires.delete(wireHit.wire.id)) wires.add(wireHit.wire.id);
+        this.cb.onSelect(Array.from(this.cb.getSelectedIds()), Array.from(wires));
+      } else {
+        this.cb.onSelect([], [wireHit.wire.id]);
+      }
       return;
     }
 
@@ -434,7 +456,38 @@ export class SchematicViewport {
     this.marqueeRect = { x1: world.x, y1: world.y, x2: world.x, y2: world.y };
   };
 
+  /** A second finger turns the gesture into zoom / pan and drops whatever the first one started */
+  private startPinch(): void {
+    if (this.dragMode?.kind === 'pushbutton') {
+      this.cb.onToggleInteractiveProp(this.dragMode.compId, 'pressed', false);
+    }
+    this.dragMode = null;
+    this.marqueeRect = null;
+    this.pendingTouchPlace = null;
+    this.draftWire = this.draftBeforeTouch;
+    this.pinching = true;
+    this.autoFit = false;
+  }
+
+  private pinchMove(e: PointerEvent): void {
+    const [a, b] = [...this.touches.values()];
+    this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const [c, d] = [...this.touches.values()];
+    if (!a || !b || !c || !d) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const before = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top };
+    const after = { x: (c.x + d.x) / 2 - rect.left, y: (c.y + d.y) / 2 - rect.top };
+    const spread = Math.hypot(a.x - b.x, a.y - b.y);
+    if (spread > 0) this.zoomBy(Math.hypot(c.x - d.x, c.y - d.y) / spread, before);
+    this.camera.panX += after.x - before.x;
+    this.camera.panY += after.y - before.y;
+  }
+
   private onPointerMove = (e: PointerEvent) => {
+    if (this.pinching) {
+      if (this.touches.has(e.pointerId)) this.pinchMove(e);
+      return;
+    }
     const doc = this.cb.getDocument();
     const sim = this.cb.getSimData();
     const rect = this.canvas.getBoundingClientRect();
@@ -537,6 +590,18 @@ export class SchematicViewport {
     if (this.canvas.hasPointerCapture(e.pointerId)) {
       this.canvas.releasePointerCapture(e.pointerId);
     }
+    this.touches.delete(e.pointerId);
+    if (this.pinching) {
+      // stays a pinch until every finger is up
+      if (this.touches.size === 0) this.pinching = false;
+      return;
+    }
+    if (this.pendingTouchPlace) {
+      const at = this.pendingTouchPlace;
+      const type = this.cb.getPlacingType();
+      this.pendingTouchPlace = null;
+      if (type && e.type !== 'pointercancel') this.cb.onAddComponent(type, at.x, at.y, this.placeRotation);
+    }
     if (!this.dragMode) return;
 
     if (this.dragMode.kind === 'pushbutton') {
@@ -592,6 +657,11 @@ export class SchematicViewport {
     }
   };
 
+  /** Alt-Tab swallows the Space keyup, which would leave every click panning */
+  private onBlur = () => {
+    this.spaceHeld = false;
+  };
+
   private onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
   };
@@ -623,6 +693,9 @@ export class SchematicViewport {
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('pointercancel', this.onPointerUp);
+    window.addEventListener('blur', this.onBlur);
+    this.canvas.style.touchAction = 'none';
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
@@ -642,6 +715,8 @@ export class SchematicViewport {
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
+    window.removeEventListener('blur', this.onBlur);
     this.canvas.removeEventListener('wheel', this.onWheel);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('keydown', this.onKeyDown);

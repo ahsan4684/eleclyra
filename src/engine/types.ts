@@ -275,6 +275,8 @@ export interface ComponentTelemetry {
   socPct?: number;
   latchState?: string;
   relayClosed?: boolean;
+  /** Colour an addressable LED is showing (#rrggbb), once a sketch has sent it data */
+  rgb?: string;
   lcdLines?: [string, string];
   /** Picture on an OLED, character LCD or LED matrix */
   display?: import('./protocol/display.ts').DeviceDisplay;
@@ -333,6 +335,8 @@ export interface FpgaTelemetry {
   pinBindings: FpgaPinBinding[];
   onboardSwitches: number;
   onboardLeds: number;
+  /** Lines printed by $display / $write / $monitor */
+  displayLog?: string[];
 }
 
 export interface ProbeSampleFrame {

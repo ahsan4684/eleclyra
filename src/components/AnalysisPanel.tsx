@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { listNets, prepareCircuit } from '../analysis/common.ts';
-import { AcTab, FftTab, OperatingPointTab, SweepTab, type TabProps } from '../analysis/tabs.tsx';
+import { AcTab, FftTab, OperatingPointTab, SweepTab, ToleranceTab, type TabProps } from '../analysis/tabs.tsx';
 import { useCircuitStore } from '../store/circuitStore.ts';
+import { useReturnFocus } from './useReturnFocus';
 
 interface AnalysisPanelProps {
   open: boolean;
@@ -14,6 +15,7 @@ const TABS = [
   { id: 'sweep', label: 'DC sweep', Body: SweepTab },
   { id: 'ac', label: 'AC response (Bode)', Body: AcTab },
   { id: 'fft', label: 'Spectrum (FFT)', Body: FftTab },
+  { id: 'tolerance', label: 'Tolerance (Monte Carlo)', Body: ToleranceTab },
 ] as const;
 
 function AnalysisBody() {
@@ -64,6 +66,7 @@ function AnalysisBody() {
 
 export function AnalysisPanel({ open, onClose }: AnalysisPanelProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  useReturnFocus(open);
 
   useEffect(() => {
     const dialog = dialogRef.current;

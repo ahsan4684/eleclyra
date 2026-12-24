@@ -1,4 +1,4 @@
-import { boardCompileEnv, boardGpio, type BoardCompileEnv } from '../engine/boardPinouts.ts';
+import { boardCompileEnv, boardGpio, firmwareGpio, type BoardCompileEnv } from '../engine/boardPinouts.ts';
 import { sketchBoard } from '../engine/mcu/sketchMcu.ts';
 
 /** How MicroPython pin numbers and names map onto the pin numbers of the generated sketch */
@@ -49,10 +49,11 @@ export function pyBoard(arch: string): PyBoard {
     b.names.set('LED_BUILTIN', 13);
   } else {
     b.env = boardCompileEnv(arch);
-    const gpio = boardGpio(arch);
+    const gpio = firmwareGpio(arch);
     for (const p of gpio) {
       b.names.set(p.pinId.toUpperCase(), p.bit);
-      if (p.adc !== undefined) b.adc.set(p.bit, 14 + p.adc);
+      // analogRead() of these boards takes the pin's own number
+      if (p.adc !== undefined) b.adc.set(p.bit, p.bit);
     }
     for (const [name, v] of Object.entries(b.env?.macros ?? {})) b.names.set(name, Number(v));
     // Only these families number their pins the same way in MicroPython as the simulator does
@@ -74,7 +75,7 @@ export function pythonTemplate(arch: string): string {
   const led = ext
     ? `# No on-board LED: wire a resistor and LED to ${ext.label.split('/')[0]}\nled = Pin("${ext.label.split('/')[0]}", Pin.OUT)`
     : 'led = Pin("LED", Pin.OUT)';
-  return `# MicroPython subset: machine, time, Pin, PWM, ADC
+  return `# MicroPython subset: machine, time, Pin, PWM, ADC, dht, ds18x20, servo, i2c_lcd
 from machine import Pin
 import time
 

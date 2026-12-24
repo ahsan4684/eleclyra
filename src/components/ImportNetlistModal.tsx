@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { useReturnFocus } from './useReturnFocus';
 import { Download, Upload, X } from 'lucide-react';
+import { downloadBlob } from '../export/download.ts';
 import type { CircuitDocument } from '../engine/types.ts';
 import { exportKicadNetlist } from '../interchange/kicadExport.ts';
 import type { ImportResult } from '../interchange/layout.ts';
@@ -28,6 +30,7 @@ const button = 'flex items-center gap-1 rounded-md border border-slate-600 bg-sl
 
 export function ImportNetlistModal({ open, onClose, onImport, getDocument }: ImportNetlistModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  useReturnFocus(open);
   const pickerRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -66,18 +69,13 @@ export function ImportNetlistModal({ open, onClose, onImport, getDocument }: Imp
 
   const exportKicad = () => {
     const doc = getDocument();
-    const url = URL.createObjectURL(new Blob([exportKicadNetlist(doc).text], { type: 'text/plain' }));
-    const a = window.document.createElement('a');
-    a.href = url;
-    a.download = `${sanitizeFileStem(doc.name, 'circuit')}.net`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(`${sanitizeFileStem(doc.name, 'circuit')}.net`, new Blob([exportKicadNetlist(doc).text], { type: 'text/plain' }));
   };
 
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby="netlist-dialog-title"
+      aria-labelledby="netlist-dialog-title" aria-modal="true"
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={onClose}
       className="m-auto w-full max-w-2xl rounded-xl border border-cyan-500/30 bg-slate-950/95 p-0 text-slate-100 shadow-2xl"

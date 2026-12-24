@@ -1,8 +1,11 @@
 import { routeNets, stackComponents, type NetSpec } from '../engine/autoWire.ts';
 import { BUILTIN_DEVICE_DEFS } from '../engine/builtinDevices.ts';
 import { COMPONENT_CATALOG, getComponentDef } from '../engine/catalog.ts';
-import { isMcuComponentType } from '../engine/mcu/registry.ts';
+import { compileVerilog } from '../engine/fpga/verilog.ts';
+import { componentTypeToArchId, createVirtualMcu, isMcuComponentType } from '../engine/mcu/registry.ts';
 import { compileNetlist } from '../engine/netlist.ts';
+import { parseSi } from '../engine/sources/waveforms.ts';
+import { compilePython } from '../python/compile.ts';
 import type { CircuitDocument, ComponentType, PlacedComponent, PropValue } from '../engine/types.ts';
 import { LIMITS } from '../security/limits.ts';
 import { parseJsonSafe } from '../security/safeJson.ts';
@@ -33,7 +36,7 @@ export interface AiCircuitSpec {
 export interface AiCodeEdit {
   /** Id of the microcontroller or FPGA part the code is for */
   target: string;
-  language: 'c' | 'asm' | 'verilog';
+  language: 'c' | 'asm' | 'verilog' | 'python';
   source: string;
 }
 export interface AiReply {
@@ -54,8 +57,11 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 /** Pulls the JSON object out of a reply that may have prose or a ``` fence around it */
 export function extractJsonText(text: string): string | null {
-  const fence = /```(?:json|eleclyra)?\s*\n([\s\S]*?)```/i.exec(text);
-  if (fence && fence[1]!.trim().startsWith('{')) return fence[1]!.trim();
+  // Every fenced block in order, so a code sample before the JSON does not hide it
+  for (const fence of text.matchAll(/```([\w+-]*)[^\S\n]*\n([\s\S]*?)```/g)) {
+    const body = fence[2]!.trim();
+    if (/^(json|eleclyra)?$/i.test(fence[1]!) && body.startsWith('{')) return body;
+  }
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   return start >= 0 && end > start ? text.slice(start, end + 1) : null;
@@ -125,7 +131,8 @@ export function parseAiReply(text: string): { reply: AiReply } | { error: string
         return { error: 'Every code entry needs a "target" part id and a "source" text.' };
       }
       if (e.source.length > LIMITS.maxSourceChars) return { error: 'The code is too long.' };
-      const language = e.language === 'asm' || e.language === 'verilog' ? e.language : 'c';
+      const named = typeof e.language === 'string' ? e.language.toLowerCase() : '';
+      const language = named === 'asm' || named === 'verilog' ? named : named === 'python' || named === 'micropython' ? 'python' : 'c';
       code.push({ target: e.target, language, source: e.source });
     }
     reply.code = code;
@@ -139,6 +146,50 @@ export interface BuildResult {
   document?: CircuitDocument;
   errors: string[];
   warnings: string[];
+}
+
+/** What a microcontroller is flashed with for an edit: MicroPython is translated into a sketch first */
+export function mcuProgram(comp: PlacedComponent, edit: AiCodeEdit): { code: string; mode: 'c' | 'asm' } | { errors: Array<{ line: number; message: string }> } {
+  if (edit.language !== 'python' || !isMcuComponentType(comp.type)) return { code: edit.source, mode: edit.language === 'asm' ? 'asm' : 'c' };
+  const py = compilePython(edit.source, componentTypeToArchId(comp.type, comp.props));
+  return py.ok ? { code: py.code, mode: 'c' } : { errors: py.errors };
+}
+
+/** Compiles an AI program exactly as loading it would, and returns readable problems (empty when it is fine) */
+export function validateAiCode(comp: PlacedComponent, edit: AiCodeEdit): string[] {
+  let problems: Array<{ line: number; message: string }>;
+  if (comp.type === 'fpga') {
+    if (edit.language === 'python') return [`Code for ${comp.id}: an FPGA runs Verilog, not MicroPython.`];
+    problems = compileVerilog(edit.source).errors;
+  } else if (isMcuComponentType(comp.type)) {
+    if (edit.language === 'verilog') return [`Code for ${comp.id}: a microcontroller cannot run Verilog.`];
+    const clockHz = Number(comp.props.clockHz ?? 1_000_000);
+    const program = mcuProgram(comp, edit);
+    if ('errors' in program) {
+      problems = program.errors;
+    } else {
+      const result = createVirtualMcu(comp.type, clockHz, comp.props).loadSource(program.code, program.mode, clockHz);
+      problems = result.ok ? [] : result.errors;
+    }
+  } else {
+    return [`Code is for "${comp.id}", which is not a microcontroller or FPGA.`];
+  }
+  return problems.slice(0, 5).map((p) => `Code for ${comp.id}, line ${p.line}: ${p.message}`);
+}
+
+/** Fits an AI setting to the type of the part's default ("4.7k" for a number); undefined when it cannot */
+function fitProp(value: PropValue, fallback: PropValue | undefined): PropValue | undefined {
+  if (typeof fallback === 'number' && typeof value !== 'number') {
+    if (typeof value !== 'string') return undefined;
+    const text = value.trim();
+    // "1M" is mega to most people but milli in SPICE: refuse to guess
+    const n = text === '' || /\dM$/.test(text) ? NaN : Number.isFinite(Number(text)) ? Number(text) : parseSi(text);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  if (typeof fallback === 'boolean' && typeof value !== 'boolean') {
+    return value === 'true' ? true : value === 'false' ? false : undefined;
+  }
+  return typeof fallback === 'string' ? String(value) : value;
 }
 
 /** Turns the AI's parts-and-nets description into a document with placed parts and routed wires */
@@ -183,8 +234,11 @@ export function buildDocumentFromSpec(spec: AiCircuitSpec, code: AiCodeEdit[] = 
       continue;
     }
     for (const [k, v] of Object.entries(part.props ?? {})) {
-      if (known.has(k)) props[k] = v;
-      else warnings.push(`Part ${part.id}: "${k}" is not a setting of this part and was ignored.`);
+      if (known.has(k)) {
+        const fitted = fitProp(v, props[k]);
+        if (fitted === undefined) errors.push(`Part ${part.id}: "${k}" must be a ${typeof props[k] === 'number' ? 'plain number' : 'true or false'}, not "${String(v).slice(0, 40)}".`);
+        else props[k] = fitted;
+      } else warnings.push(`Part ${part.id}: "${k}" is not a setting of this part and was ignored.`);
     }
     components.push({ id: part.id, type, label: part.label ?? shortName, x: 0, y: 0, rotation: 0, props });
   }
@@ -196,13 +250,18 @@ export function buildDocumentFromSpec(spec: AiCircuitSpec, code: AiCodeEdit[] = 
       errors.push(`Code is for "${edit.target}", which is not a part of the circuit.`);
       continue;
     }
-    if (comp.type === 'fpga') {
+    const problems = validateAiCode(comp, edit);
+    if (problems.length > 0) {
+      errors.push(...problems);
+    } else if (comp.type === 'fpga') {
       comp.props.verilog = edit.source;
-    } else if (isMcuComponentType(comp.type)) {
-      comp.props.code = edit.source;
-      comp.props.mode = edit.language === 'asm' ? 'asm' : 'c';
     } else {
-      errors.push(`Code is for "${edit.target}", which is not a microcontroller or FPGA.`);
+      const program = mcuProgram(comp, edit);
+      if ('errors' in program) continue; // already reported by validateAiCode
+      comp.props.code = program.code;
+      comp.props.mode = program.mode;
+      // the editor shows the Python source while the flashed sketch is still the one made from it
+      if (edit.language === 'python') comp.props.python = edit.source;
     }
   }
 
@@ -263,7 +322,7 @@ export function buildDocumentFromSpec(spec: AiCircuitSpec, code: AiCodeEdit[] = 
 export function documentToSpec(doc: CircuitDocument): { spec: AiCircuitSpec; code: AiCodeEdit[] } {
   const parts: AiPart[] = [];
   const code: AiCodeEdit[] = [];
-  const BIG = new Set(['code', 'verilog', 'firmwareData', 'firmwareFormat', 'firmwareName', 'script', 'portMapJson']);
+  const BIG = new Set(['code', 'verilog', 'firmwareData', 'firmwareFormat', 'firmwareName', 'script', 'portMapJson', 'python']);
   for (const c of doc.components) {
     const deviceId = typeof c.props.deviceId === 'string' ? c.props.deviceId : undefined;
     const base = deviceId && Object.hasOwn(BUILTIN_DEVICE_DEFS, deviceId) ? BUILTIN_DEVICE_DEFS[deviceId]!.defaultProps : COMPONENT_CATALOG[c.type]?.defaultProps ?? {};
@@ -280,7 +339,9 @@ export function documentToSpec(doc: CircuitDocument): { spec: AiCircuitSpec; cod
     });
     if (c.type === 'fpga' && typeof c.props.verilog === 'string') code.push({ target: c.id, language: 'verilog', source: c.props.verilog });
     else if (isMcuComponentType(c.type) && typeof c.props.code === 'string') {
-      code.push({ target: c.id, language: c.props.mode === 'asm' ? 'asm' : 'c', source: c.props.code });
+      const py = typeof c.props.python === 'string' ? c.props.python : '';
+      const fromPython = py !== '' && compilePython(py, componentTypeToArchId(c.type, c.props)).code === c.props.code;
+      code.push(fromPython ? { target: c.id, language: 'python', source: py } : { target: c.id, language: c.props.mode === 'asm' ? 'asm' : 'c', source: c.props.code });
     }
   }
   const net = compileNetlist(doc.components, doc.wires, doc.customIcs);

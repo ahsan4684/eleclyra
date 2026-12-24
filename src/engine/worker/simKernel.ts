@@ -43,6 +43,52 @@ export interface KernelSnapshot {
  * Pure TypeScript/WASM with zero DOM/React/Worker dependencies so it runs identically
  * in Web Workers and Vitest integration suites.
  */
+/**
+ * WS2812 data path: each strip a sketch showed starts at its MCU pin (series resistors allowed), gives its first
+ * pixel to the LED on that wire and the rest to whatever hangs on that LED's DOUT.
+ */
+function addressableColours(
+  mcus: ReadonlyMap<string, VirtualMCU>,
+  components: CircuitDocument['components'],
+  netlist: CompiledNetlist,
+  volts: Float64Array,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  const node = (id: string, pin: string): number => netlist.pinToNode[`${id}:${pin}`] ?? 0;
+  const leds = components.filter((c) => c.props.deviceId === 'ws2812b');
+  if (!leds.length) return out;
+  for (const [mcuId, mcu] of mcus) {
+    for (const strip of mcu.ledStrips()) {
+      const wired = new Set([node(mcuId, strip.pinId)]);
+      wired.delete(0);
+      for (const n of wired) {
+        for (const r of components) {
+          if (r.type !== 'resistor') continue;
+          const a = node(r.id, 'a');
+          const b = node(r.id, 'b');
+          if (a === n && b > 0) wired.add(b);
+          if (b === n && a > 0) wired.add(a);
+        }
+      }
+      const seen = new Set<string>();
+      let layer = leds.filter((c) => wired.has(node(c.id, 'din')));
+      for (let i = 0; layer.length > 0; i++) {
+        const next: typeof leds = [];
+        for (const led of layer) {
+          seen.add(led.id);
+          const powered = (volts[node(led.id, 'vdd')] ?? 0) - (volts[node(led.id, 'gnd')] ?? 0) > 3;
+          // an LED the data does not reach keeps showing nothing
+          out[led.id] = `#${(powered && i < strip.pixels.length ? strip.pixels[i]! & 0xffffff : 0).toString(16).padStart(6, '0')}`;
+          const dout = node(led.id, 'dout');
+          if (dout > 0) next.push(...leds.filter((c) => !seen.has(c.id) && node(c.id, 'din') === dout));
+        }
+        layer = next;
+      }
+    }
+  }
+  return out;
+}
+
 export class SimulationKernel {
   private doc: CircuitDocument;
   private expanded: ExpandedCircuit;
@@ -153,6 +199,8 @@ export class SimulationKernel {
   }
 
   loadDocument(doc: CircuitDocument, resetState: boolean): void {
+    // another circuit reuses ids such as mcu1: it must not inherit this one's EEPROM
+    if (resetState && doc.name !== this.doc?.name) for (const mcu of this.mcus.values()) mcu.eraseEeprom();
     this.doc = doc;
     this.expanded = expandCustomSubcircuits(doc.components, doc.wires, doc.customIcs);
     this.netlist = compileNetlist(doc.components, doc.wires, doc.customIcs);
@@ -571,6 +619,7 @@ export class SimulationKernel {
       this.doc.customIcs,
     );
 
+    const rgb = addressableColours(this.mcus, this.doc.components, this.netlist, this.lastNodeVoltages);
     const compTel: Record<string, ComponentTelemetry> = {};
     for (const comp of this.doc.components) {
       compTel[comp.id] = {
@@ -585,6 +634,7 @@ export class SimulationKernel {
         latchState: lastLatchState[comp.id],
         logicStates: logicByComp[comp.id],
         relayClosed: lastRelayClosed[comp.id],
+        rgb: rgb[comp.id],
         lcdLines: lastLcdLines[comp.id],
         display: lastDisplays[comp.id],
         scriptError: lastScriptErrors[comp.id],

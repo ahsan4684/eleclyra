@@ -70,7 +70,7 @@ export interface AvrChip {
   registers: Array<[group: string, name: string, addr: number]>;
   /** Blink on the board LED, used while there is no sketch and no upload */
   led: { ddrIo: number; portIo: number; bit: number };
-  build(cpu: CPU, freqHz: number): Omit<AvrCore, 'cpu'>;
+  build(cpu: CPU, freqHz: number, eeprom?: EepromFactory): Omit<AvrCore, 'cpu'>;
 }
 
 const range = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
@@ -166,7 +166,10 @@ function classicRegisters(has: { portA: boolean }): AvrChip['registers'] {
   return out;
 }
 
-function buildClassic(cpu: CPU, freqHz: number, v: ClassicVectors, opt: { portA: boolean; eeprom: number; large: boolean }): Omit<AvrCore, 'cpu'> {
+export type EepromFactory = (bytes: number) => EEPROMMemoryBackend;
+const newEeprom: EepromFactory = (bytes) => new EEPROMMemoryBackend(bytes);
+
+function buildClassic(cpu: CPU, freqHz: number, v: ClassicVectors, opt: { portA: boolean; eeprom: number; large: boolean }, eeprom: EepromFactory = newEeprom): Omit<AvrCore, 'cpu'> {
   const gicrInt = (address: number, index: number, iscOffset: number, EICR: number): AVRExternalInterrupt => ({
     EICR,
     EIMSK: 0x5b,
@@ -334,7 +337,7 @@ function buildClassic(cpu: CPU, freqHz: number, v: ClassicVectors, opt: { portA:
   });
 
   new AVRSPI(cpu, { ...spiConfig, spiInterrupt: v.spi, SPCR: 0x2d, SPSR: 0x2e, SPDR: 0x2f }, freqHz);
-  new AVREEPROM(cpu, new EEPROMMemoryBackend(opt.eeprom), {
+  new AVREEPROM(cpu, eeprom(opt.eeprom), {
     ...eepromConfig,
     eepromReadyInterrupt: v.ee,
     EECR: 0x3c,
@@ -369,7 +372,7 @@ function classicChip(name: string, flashWords: number, ramEnd: number, v: Classi
     ocr: [0x5c, 0x4a, 0x48, 0x43],
     registers: classicRegisters(opt),
     led: opt.large ? { ddrIo: 0x17, portIo: 0x18, bit: 0 } : { ddrIo: 0x17, portIo: 0x18, bit: 5 },
-    build: (cpu, freqHz) => buildClassic(cpu, freqHz, v, opt),
+    build: (cpu, freqHz, eeprom) => buildClassic(cpu, freqHz, v, opt, eeprom),
   };
 }
 
@@ -406,7 +409,7 @@ const MEGA_PORT_CONFIGS: Record<AvrPortName, AVRPortConfig> = {
   L: portLConfig,
 };
 
-function buildMega(cpu: CPU, freqHz: number): Omit<AvrCore, 'cpu'> {
+function buildMega(cpu: CPU, freqHz: number, eeprom: EepromFactory = newEeprom): Omit<AvrCore, 'cpu'> {
   const extInt = (n: number): AVRExternalInterrupt => ({
     EICR: n < 4 ? 0x69 : 0x6a,
     EIMSK: 0x3d,
@@ -500,7 +503,7 @@ function buildMega(cpu: CPU, freqHz: number): Omit<AvrCore, 'cpu'> {
     adcReferences: [ADCReference.AREF, ADCReference.AVCC, ADCReference.Internal1V1, ADCReference.Internal2V56],
   });
   new AVRSPI(cpu, { ...spiConfig, spiInterrupt: 0x30 }, freqHz);
-  new AVREEPROM(cpu, new EEPROMMemoryBackend(4096), { ...eepromConfig, eepromReadyInterrupt: 0x3c });
+  new AVREEPROM(cpu, eeprom(4096), { ...eepromConfig, eepromReadyInterrupt: 0x3c });
   return { ports, adc, usart, timers };
 }
 
@@ -522,7 +525,7 @@ function megaRegisters(): AvrChip['registers'] {
 // ---------------------------------------------------------------------------------------------
 // ATtiny85: PORTB, Timer0, ADC, INT0 and EEPROM (Timer1 and USI are not modelled)
 
-function buildTiny85(cpu: CPU, freqHz: number): Omit<AvrCore, 'cpu'> {
+function buildTiny85(cpu: CPU, freqHz: number, eeprom: EepromFactory = newEeprom): Omit<AvrCore, 'cpu'> {
   const portB = new AVRIOPort(cpu, {
     PIN: 0x36,
     DDR: 0x37,
@@ -576,7 +579,7 @@ function buildTiny85(cpu: CPU, freqHz: number): Omit<AvrCore, 'cpu'> {
     muxChannels: channels,
     adcReferences: [ADCReference.AVCC, ADCReference.AREF, ADCReference.Internal1V1, ADCReference.Internal1V1],
   });
-  new AVREEPROM(cpu, new EEPROMMemoryBackend(512), { ...eepromConfig, EECR: 0x3c, EEDR: 0x3d, EEARL: 0x3e, EEARH: 0x3f, eepromReadyInterrupt: 0x06 });
+  new AVREEPROM(cpu, eeprom(512), { ...eepromConfig, EECR: 0x3c, EEDR: 0x3d, EEARL: 0x3e, EEARH: 0x3f, eepromReadyInterrupt: 0x06 });
   return { ports: { B: portB }, adc, usart, timers };
 }
 

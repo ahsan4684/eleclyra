@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useReturnFocus } from './useReturnFocus';
 import { Activity, Binary, Cpu, Microchip, Play, Sparkles, Waves, X } from 'lucide-react';
 import { FEATURED_DEMOS } from '../engine/presets.ts';
 import { useCircuitStore } from '../store/circuitStore.ts';
@@ -23,6 +24,8 @@ export function DemoLauncherModal({ onLoadedPreset }: DemoLauncherModalProps) {
       return false;
     }
   });
+
+  useReturnFocus(showDemoLauncher);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -87,7 +90,7 @@ export function DemoLauncherModal({ onLoadedPreset }: DemoLauncherModalProps) {
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby="demo-launcher-title"
+      aria-labelledby="demo-launcher-title" aria-modal="true"
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={() => {
         if (dialogRef.current) dialogRef.current.returnValue = '';

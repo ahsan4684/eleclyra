@@ -31,6 +31,7 @@ export const HELP_SECTIONS: HelpSection[] = [
       '- Ctrl+Z undoes and Ctrl+Y redoes. Shift + click adds to the selection.',
       '- While wiring, click empty board to add a corner. Right-click or Esc cancels.',
       '- Click a switch, breaker, rotary switch or logic input to toggle it. Hold a pushbutton. Drag the bar of a potentiometer.',
+      '- On a touch screen, two fingers pinch to zoom and pan. A part placed by touch drops when the finger lifts, so a pinch never drops one by accident.',
       'Selecting one part opens the Inspector, where you change its values and name and read live pin voltages and currents.',
     ],
   },
@@ -41,6 +42,7 @@ export const HELP_SECTIONS: HelpSection[] = [
     body: [
       'The Basic building blocks grid holds everyday parts. Search finds parts by name, value or part number, for example 4.7k, 555 or ESP32. The category tree browses by type.',
       'Ext looks up a part number outside the built-in catalog; it uses the optional catalog service when you run it, and built-in data otherwise.',
+      'Sensor modules include MQ-135, MQ-7, MQ-3, MQ-4, MQ-5, MQ-8 and MQ-9 gas sensors, a TDS water sensor, a turbidity sensor, a YF-S201 flow sensor, a GUVA-S12SD UV sensor and an SW-520D tilt switch. Their warm-up times are not modelled. The CD4060 ripple counter is also in the library.',
       'Not every listed part has a full model of its own. Some behave as a generic part of their family.',
     ],
   },
@@ -51,7 +53,7 @@ export const HELP_SECTIONS: HelpSection[] = [
     body: [
       '- Space runs and pauses. The toolbar also has single step, reset and a speed menu.',
       '- A "slowed" warning means the computer cannot keep up with fast signals at that speed. Results stay correct; choose a lower speed or raise Slow-down on the Clock part.',
-      '- The Problems button lists circuit checks. Click the select button on a problem to find the part.',
+      '- The Problems button lists circuit checks: LEDs with no resistor or reversed, reversed capacitors, I2C buses without pull-up resistors or with clashing addresses, floating inputs, outputs that fight each other, missing flyback diodes, and pins over their voltage or current limits. Click the select button on a problem to find the part.',
     ],
   },
   {
@@ -78,7 +80,10 @@ export const HELP_SECTIONS: HelpSection[] = [
     id: 'analysis',
     title: 'Circuit analysis',
     keywords: 'dc operating point sweep ac bode spectrum fft frequency response',
-    body: ['More menu, Analyze circuit: DC operating point, DC sweep, AC response (Bode) and Spectrum (FFT).'],
+    body: [
+      'More menu, Analyze circuit: DC operating point, DC sweep, AC response (Bode) and Spectrum (FFT).',
+      'Tolerance (Monte Carlo) tab: solves many builds in which each resistor is randomly off by up to its tolerance (up to 2000 runs) and shows the spread of the result.',
+    ],
   },
   {
     id: 'code',
@@ -90,7 +95,12 @@ export const HELP_SECTIONS: HelpSection[] = [
       '- ATmega and RP2040 boards run real firmware: upload a .hex, .elf or .bin file, or compile with the optional compile server in server/compiler (set its address with the server button).',
       '- ESP32, STM32, PIC, 8051, MSP430 and Teensy boards use their real pin names but run on the RV32 core. Firmware built by their own toolchains will not run.',
       '- FPGA: write a subset of Verilog, press Synthesize RTL and map ports to pins on the Pin Mapping tab.',
-      '- Blocks builds a program without typing. The serial monitor shows what the chip prints.',
+      '- On the RV32 board, Debug pauses the sketch, steps through it and shows variables and pin states.',
+      '- Blocks builds a program without typing: pin, PWM, tone, wait, print, variable, random, map, if/else, repeat, while, for and break blocks.',
+      '- Python lets you write a MicroPython subset that is translated to C for the board. Classes take one base class (inheritance), and list comprehensions with one for loop work; multiple inheritance is not supported.',
+      '- Arduino libraries are built in: DHT, Stepper, OneWire with DallasTemperature, EEPROM, SPI and IRremote. Each one is switched on by its #include line.',
+      '- FPGA Verilog supports $display, $write, $strobe, $monitor and $readmemh / $readmemb (data goes in the string, since there are no files).',
+      '- The serial monitor shows what the chip prints; type in its box and press Send to give the program input.',
       'G opens the register inspector for live CPU and peripheral registers.',
     ],
   },
@@ -114,6 +124,22 @@ export const HELP_SECTIONS: HelpSection[] = [
     ],
   },
   {
+    id: 'breadboard',
+    title: 'Breadboard view',
+    keywords: 'breadboard view jumper build from schematic power rails',
+    body: [
+      'More menu, Breadboard view: plug parts into a solderless breadboard, drag from a free hole to run a jumper and watch live readings. Build from schematic lays out the circuit on the canvas for you; Undo brings the old board back.',
+    ],
+  },
+  {
+    id: 'lessons',
+    title: 'Lessons',
+    keywords: 'lesson learn tutorial course exercise check progress',
+    body: [
+      'More menu, Lessons: guided circuits from a first LED up to code, including Python and serial input. Open circuit replaces what is on the canvas, then follow the steps and press Check my circuit.',
+    ],
+  },
+  {
     id: 'bench',
     title: 'Workbench (soldering)',
     keywords: 'solder breadboard perfboard stripboard pcb footprint jumper cold joint',
@@ -126,7 +152,7 @@ export const HELP_SECTIONS: HelpSection[] = [
     title: 'Saving, sharing and exporting',
     keywords: 'save open load download import export files share link png svg spice netlist lost reload autosave',
     body: [
-      'The board is not saved automatically. Reloading the page starts from the first demo, so save before you close it.',
+      'The board is autosaved in this browser and comes back when you reload. It is one copy only, and very large projects (big firmware images) do not fit, so use Files to keep anything you care about.',
       '- Files: save in this browser, open, rename, export, import and delete circuits.',
       '- Download .circuit.json in the More menu keeps a copy on your computer. You can drop such a file onto the board.',
       '- Share & export: a share link, a PNG or SVG picture and a SPICE netlist.',

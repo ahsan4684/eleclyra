@@ -88,9 +88,9 @@ describe('String', () => {
 describe('unsupported float and String code is an error', () => {
   it.each([
     'double d = 1;', 'float f = 1; f %= 2;', 'float f = 1; int i = f & 1;', 'String s; s = 5;', 'String s; if (s) {}',
-    'String s; int i = s;', 'String s; s[0] = 1;', 'String s; s.toInt();', 'String s; s < "a";', 'String a[2];',
-    'Serial.print(1.5, 3);', 'String(1.5, 3);', 'float f = 1; int a[2]; a[f] = 0;', 'float f; switch (f) {}',
-    'String s; delay(s);', 'unsigned float f;', 'float f = sqrt(2.0);',
+    'String s; int i = s;', 'String s; s[0][1] = 1;', 'String s; s.replace(1, 2);', 'String s; s < "a";', 'String a[2];',
+    'Serial.print(1.5, 3, 1);', 'String(1.5, 3);', 'float f = 1; int a[2]; a[f] = 0;', 'float f; switch (f) {}',
+    'String s; delay(s);', 'unsigned float f;', 'float f = cbrt(2.0);',
   ])('%s', (body) => expect(error(body)).toBeTruthy());
 });
 

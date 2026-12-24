@@ -4,7 +4,7 @@ import { num, starterProgram, variableNameProblem, withId, type Expr, type Progr
 import { duplicateBlock, indent, insertAt, locate, moveBy, moveTo, outdent, removeBlock } from '../../src/blocks/ops.ts';
 import { PALETTE } from '../../src/blocks/palette.ts';
 import { boardPins } from '../../src/blocks/pins.ts';
-import { parseProgram, serializeProgram } from '../../src/blocks/serialize.ts';
+import { BLOCKS_SCHEMA, parseProgram, serializeProgram } from '../../src/blocks/serialize.ts';
 import { boardCompileEnv } from '../../src/engine/boardPinouts.ts';
 import { assembleRv32im } from '../../src/engine/mcu/assembler.ts';
 import { compileArduinoCToRv32 } from '../../src/engine/mcu/compiler.ts';
@@ -230,5 +230,33 @@ describe('save and load', () => {
     );
     expect(res.ok && res.program.setup[0]).toMatchObject({ text: 'a?"); x?' });
     expect(res.ok && build(generateCode(res.program))).toEqual([]);
+  });
+});
+
+describe('tone, count loop and break blocks', () => {
+  it('generate C that compiles, and survive saving', () => {
+    const json = JSON.stringify({
+      schema: BLOCKS_SCHEMA,
+      variables: [{ name: 'x', initial: 0 }],
+      setup: [{ kind: 'noTone', pin: '8' }],
+      loop: [
+        {
+          kind: 'for',
+          name: 'x',
+          from: { kind: 'num', value: 1 },
+          to: { kind: 'num', value: 5 },
+          body: [{ kind: 'tone', pin: '8', freq: { kind: 'num', value: 440 }, ms: { kind: 'num', value: 100 } }, { kind: 'break' }],
+        },
+        { kind: 'break' },
+      ],
+    });
+    const res = parseProgram(json);
+    if (!res.ok) throw new Error(res.error);
+    const code = generateCode(res.program);
+    expect(code).toContain('for (x = 1; x <= 5; x++) {');
+    expect(code).toContain('tone(8, 440, 100);');
+    expect(code).toContain('// stop loop: not inside a loop');
+    expect(compileArduinoCToRv32(code).errors).toEqual([]);
+    expect(parseProgram(serializeProgram(res.program)).ok).toBe(true);
   });
 });

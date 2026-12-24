@@ -1,5 +1,7 @@
 import { UartLog } from './uartLog.ts';
 import {
+  AVREEPROM,
+  EEPROMMemoryBackend,
   AVRADC,
   AVRClock,
   AVRIOPort,
@@ -282,6 +284,8 @@ export class AvrMcuInstance extends SketchCapableMcu {
   private ports: Partial<Record<AvrPortName, AVRIOPort>> = {};
   private adc!: AVRADC;
   private usart!: AVRUSART;
+  /** Kept when the core is rebuilt: EEPROM survives a restart */
+  private eeprom: EEPROMMemoryBackend | undefined;
 
   private freqHz: number;
   private programWords: Uint16Array;
@@ -320,7 +324,7 @@ export class AvrMcuInstance extends SketchCapableMcu {
   private buildCore(): void {
     if (this.chip) {
       this.cpu = new CPU(this.programWords, this.chip.ramEnd < 0x900 ? CLASSIC_SRAM_BYTES : this.chip.ramEnd + 1 - 0x100);
-      const core = this.chip.build(this.cpu, this.freqHz);
+      const core = this.chip.build(this.cpu, this.freqHz, (bytes) => (this.eeprom ??= new EEPROMMemoryBackend(bytes)));
       this.ports = core.ports;
       this.adc = core.adc;
       this.usart = core.usart;
@@ -338,12 +342,17 @@ export class AvrMcuInstance extends SketchCapableMcu {
       this.adc = new AVRADC(this.cpu, adcConfig);
       this.usart = new AVRUSART(this.cpu, usart0Config, this.freqHz);
       new AVRSPI(this.cpu, spiConfig, this.freqHz);
+      new AVREEPROM(this.cpu, (this.eeprom ??= new EEPROMMemoryBackend(1024)));
     }
     this.adc.avcc = 5.0;
     this.adc.aref = 5.0;
     this.usart.onByteTransmit = (val: number) => {
       this.uart.put(val & 0xff);
     };
+  }
+
+  protected eraseNativeEeprom(): void {
+    this.eeprom?.memory.fill(0xff);
   }
 
   protected loadDemo(clockHz: number): FirmwareLoadResult {

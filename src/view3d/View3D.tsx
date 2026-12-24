@@ -42,7 +42,8 @@ import { PartModel } from './PartModel.tsx';
 import { PartActionsContext, type V3 } from './primitives.tsx';
 import { setLowDetail, solderGeo, solderHotMat, unitSphere } from './materials.ts';
 import { Board, SCENE_BG, StudioLights, boardRect } from './Scenery.tsx';
-import { CurrentBeads, getVmax, Junctions, WireLayer } from './WireLayer.tsx';
+import { CurrentBeads, getVmax, Junctions, type PinLifts, WireLayer } from './WireLayer.tsx';
+import { detailFor } from './models/detail.ts';
 
 export interface View3DHandle {
   fitToScreen: () => void;
@@ -127,6 +128,34 @@ const pinHitMat = new THREE.MeshBasicMaterial({ visible: false });
 
 const noRaycast = () => null;
 
+/** Pins that sit on a PCB, so their wires have to come over the board instead of under its edge. */
+function boardPinLifts(entries: DefEntry[], customIcs: Parameters<typeof getAllWorldPins>[1]): PinLifts {
+  const lifts: PinLifts = new Map();
+  for (const { comp, def } of entries) {
+    const kind = resolveModelKind(comp, def);
+    const isBoard = kind.startsWith('board_') || kind === 'sensor_module';
+    const detail = detailFor(comp.props.deviceId);
+    if (!isBoard && kind !== 'lcd' && (!detail || detail === 'neopixel')) continue;
+    const box = selectionBox(def);
+    const hx = box.hx / U(1);
+    const hy = box.hz / U(1);
+    const cx = box.cx / U(1);
+    const cy = box.cz / U(1);
+    const a = (comp.rotation * Math.PI) / 180;
+    const cos = Math.round(Math.cos(a));
+    const sin = Math.round(Math.sin(a));
+    const x = comp.x + cx * cos - cy * sin;
+    const y = comp.y + cx * sin + cy * cos;
+    const w = Math.abs(cos) * hx + Math.abs(sin) * hy;
+    const h = Math.abs(sin) * hx + Math.abs(cos) * hy;
+    // header boards end on their gold pin caps; modules on the taller male posts
+    const tip = isBoard ? BOARD_PIN_Y + 0.1 : 1.25;
+    const lift = { x0: x - w, x1: x + w, y0: y - h, y1: y + h, run: tip + 0.3, tip };
+    for (const p of getAllWorldPins(comp, customIcs)) lifts.set(`${p.x},${p.y}`, lift);
+  }
+  return lifts;
+}
+
 interface Component3DProps {
   entry: DefEntry;
   selected: boolean;
@@ -167,6 +196,7 @@ const Component3D = memo(
       >
         <PartModel comp={comp} def={def} />
         {isBoard && <BoardPinLabels def={def} />}
+        {(resolveModelKind(comp, def) === 'lcd' || resolveModelKind(comp, def) === 'sensor_module') && <BoardPinLabels def={def} y={0.44} />}
         {def.pins.map((p) => {
           const hot = pinHover === p.id;
           return (
@@ -243,8 +273,16 @@ const Scene = forwardRef<SceneHandle, SceneProps>(function Scene({ gfx, labels }
   const dragRef = useRef<DragState | null>(null);
   const selectedSet = useMemo(() => new Set(selectedCompIds), [selectedCompIds]);
 
+  // an unchanged part keeps its entry object, so editing or dragging one part re-renders only that part
+  const entryCache = useRef(new WeakMap<PlacedComponent, DefEntry>());
   const entries = useMemo<DefEntry[]>(
-    () => doc.components.map((comp) => ({ comp, def: getComponentDef(comp, doc.customIcs) })),
+    () =>
+      doc.components.map((comp) => {
+        const def = getComponentDef(comp, doc.customIcs);
+        let entry = entryCache.current.get(comp);
+        if (!entry || entry.def !== def) entryCache.current.set(comp, (entry = { comp, def }));
+        return entry;
+      }),
     [doc.components, doc.customIcs],
   );
   const entryById = useMemo(() => new Map(entries.map((e) => [e.comp.id, e])), [entries]);
@@ -255,6 +293,7 @@ const Scene = forwardRef<SceneHandle, SceneProps>(function Scene({ gfx, labels }
   );
   const boardSize = Math.max(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ, 12);
   const content = useMemo(() => contentBox(entries, doc.wires), [entries, doc.wires]);
+  const pinLifts = useMemo(() => boardPinLifts(entries, doc.customIcs), [entries, doc.customIcs]);
   const boardCx = (bounds.minX + bounds.maxX) / 2;
   const boardCz = (bounds.minZ + bounds.maxZ) / 2;
   const rect = useMemo(() => boardRect(bounds), [bounds]);
@@ -542,6 +581,10 @@ const Scene = forwardRef<SceneHandle, SceneProps>(function Scene({ gfx, labels }
     [],
   );
 
+  // read through a ref so that starting a wire does not give every part and wire a new handler
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
   const onPinDown = useCallback(
     (e: ThreeEvent<PointerEvent>, comp: PlacedComponent, pinId: string) => {
       if (e.nativeEvent.button !== 0) return;
@@ -554,10 +597,11 @@ const Scene = forwardRef<SceneHandle, SceneProps>(function Scene({ gfx, labels }
       }
       const pt = pinWorld(comp, pinId);
       if (!pt) return;
+      const draft = draftRef.current;
       if (draft) extendDraft(draft, pt, true);
       else setDraft({ points: [pt], preferHorizontal: true });
     },
-    [draft, extendDraft, pinWorld],
+    [extendDraft, pinWorld],
   );
 
   const onWireDown = useCallback(
@@ -569,6 +613,7 @@ const Scene = forwardRef<SceneHandle, SceneProps>(function Scene({ gfx, labels }
         st.attachProbe(st.activeProbeIndex, `wire:${wireId}`);
         return;
       }
+      const draft = draftRef.current;
       if (draft || st.tool === 'wire') {
         const world = planePoint(e.nativeEvent.clientX, e.nativeEvent.clientY);
         if (!world) return;
@@ -579,7 +624,7 @@ const Scene = forwardRef<SceneHandle, SceneProps>(function Scene({ gfx, labels }
       }
       st.selectItems([], [wireId]);
     },
-    [draft, extendDraft, planePoint],
+    [extendDraft, planePoint],
   );
 
   const onPlaneDown = useCallback(
@@ -796,12 +841,13 @@ const Scene = forwardRef<SceneHandle, SceneProps>(function Scene({ gfx, labels }
 
       <WireLayer
         wires={doc.wires}
+        lifts={pinLifts}
         selectedWireIds={selectedWireIds}
         hoveredWireId={hoverWire}
         onWireDown={onWireDown}
         onWireHover={onWireHover}
       />
-      <CurrentBeads wires={doc.wires} />
+      <CurrentBeads wires={doc.wires} lifts={pinLifts} />
       <Junctions />
 
       {draft && draftPts.length >= 2 && <Line points={draftPts} color="#facc15" lineWidth={3} dashed dashSize={0.3} gapSize={0.15} />}

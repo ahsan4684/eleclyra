@@ -279,6 +279,8 @@ export function Jumper({ a, b, color, selected }: { a: Vec; b: Vec; color: strin
     <g fill="none" strokeLinecap="round">
       <path d={d} stroke="#000" strokeWidth={110} opacity={0.18} transform="translate(30 60)" />
       {selected && <path d={d} stroke="#06b6d4" strokeWidth={170} opacity={0.8} />}
+      {/* dark edge keeps crossing and side-by-side jumpers apart */}
+      <path d={d} stroke="#0f172a" strokeWidth={115} />
       <path d={d} stroke={color} strokeWidth={85} />
       <path d={d} stroke="#fff" strokeWidth={20} opacity={0.35} />
       {[a, b].map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={75} fill={color} stroke="#0f172a" strokeWidth={25} />)}

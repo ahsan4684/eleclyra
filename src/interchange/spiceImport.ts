@@ -1,5 +1,6 @@
 /**
- * SPICE netlist import: R, C, L, V, I, D, Q, M, E (partial), X with .subckt and .model cards. The text is untrusted;
+ * SPICE netlist import: R, C, L, V, I, D, Q, M, J (N-channel), K, E (partial), B (only the
+ * op-amp, regulator and gate expressions our own export writes), X with .subckt and .model cards. The text is untrusted;
  * nothing is ever fetched or executed, and every line that is left out or approximated is reported.
  */
 import { compileSpiceNetlist, parseSpiceNumber, type SpiceModelDecl } from '../engine/customIc/spiceParser.ts';
@@ -20,6 +21,9 @@ interface Line {
   n: number;
   text: string;
 }
+
+/** .model type of a P-channel JFET: the simulator has no such part */
+const isPjf = (t: string) => t === 'PJF';
 
 interface Subckt {
   ports: string[];
@@ -87,6 +91,7 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
   const subckts = new Map<string, Subckt>();
   const models = new Map<string, SpiceModelDecl>();
   const globals = new Set<string>(['0']);
+  const jfets = new Map<string, { type: string; params: Record<string, number> }>();
   const open: Subckt[] = [];
   let inControl = false;
 
@@ -115,9 +120,14 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
       open.pop();
     } else if (head === '.model') {
       // reuse the Custom IC parser for the card itself
+      const modelType = (t[2] ?? '').replace(/\(.*/, '').toUpperCase();
       const card = compileSpiceNetlist(line.text.replace(/\(/g, ' ( '), 'model_');
       const model = card.models[0];
-      if (!model) {
+      if (modelType === 'NJF' || isPjf(modelType)) {
+        const params: Record<string, number> = {};
+        for (const [, k, v] of line.text.matchAll(/([A-Za-z]+)=([^\s,()]+)/g)) params[k!.toUpperCase()] = parseSpiceNumber(v!);
+        if (t[1] && !jfets.has(t[1].toUpperCase())) jfets.set(t[1].toUpperCase().replace(/\(.*/, ''), { type: modelType, params });
+      } else if (!model) {
         issues.add('skipped', card.errors[0]?.message ?? 'Unreadable .model card.', line.n);
       } else if (models.has(model.name)) {
         issues.add('note', `Model ${model.name} is defined twice; the first one is used.`, line.n);
@@ -138,13 +148,16 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
   const nets = new Map<string, PinRef[]>();
   const ids = new Set<string>();
   let instances = 0;
+  const njf = (name: string) => jfets.get(name.toUpperCase());
+  const inductors = new Map<string, string>(); // SPICE name (lower case, with path) to part id
+  const couplings: Array<{ dev: string; n: number; a: string; b: string; k: number }> = [];
 
   const addPart = (
     type: ComponentType,
     label: string,
     props: Record<string, PropValue>,
     pins: Array<[pinId: string, net: string]>,
-  ) => {
+  ): string => {
     if (parts.length >= IMPORT_LIMITS.maxParts) {
       throw new Error(`Too many parts; the limit is ${IMPORT_LIMITS.maxParts}.`);
     }
@@ -157,6 +170,50 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
       list.push([id, pinId]);
       nets.set(net, list);
     }
+    return id;
+  };
+
+  /** The B sources our own export writes, turned back into the part that made them */
+  const behavioural = (label: string, out: string, expr: string, map: (node: string) => string): boolean => {
+    const num = '([-+]?[\\d.]+(?:e[-+]?\\d+)?)';
+    const v = 'V\\(([^()]+)\\)';
+    const at = (node: string) => map(nodeName(node));
+
+    const amp = expr.match(new RegExp(`^max\\(${num},min\\(${num},${num}\\*\\(${v}-${v}\\)\\)\\)$`, 'i'));
+    if (amp && Number(amp[1]) === -Number(amp[2])) {
+      addPart('opamp', label, { gain: Number(amp[3]), railV: Number(amp[2]) }, [['inp', at(amp[4]!)], ['inn', at(amp[5]!)], ['out', out]]);
+      return true;
+    }
+    const ldo = expr.match(new RegExp(`^max\\(0,min\\(${num},${v}-${num}\\)\\)$`, 'i'));
+    if (ldo) {
+      addPart('ldo_reg', label, { vOut: Number(ldo[1]), vDropout: Number(ldo[3]) }, [['in', at(ldo[2]!)], ['out', out]]);
+      return true;
+    }
+    const gate = expr.match(new RegExp(`^${num}\\*\\((.+)\\)$`, 'i'));
+    if (!gate) return false;
+    const vdd = Number(gate[1]);
+    const inputs: string[] = [];
+    const logic = gate[2]!.replace(new RegExp(`u\\(${v}-${num}\\)`, 'gi'), (whole, node: string, half: string) => {
+      if (Math.abs(Number(half) - vdd / 2) > 1e-9) return whole;
+      if (!inputs.includes(node)) inputs.push(node);
+      return 'ab'[inputs.indexOf(node)] ?? whole;
+    });
+    // both inputs on one net print the same node twice
+    const same = inputs.length === 1 && /a.*a/.test(logic);
+    const forms: Array<[ComponentType, string, string]> = [
+      ['gate_and', 'a*b', 'a*a'],
+      ['gate_nand', '1-a*b', '1-a*a'],
+      ['gate_or', '1-(1-a)*(1-b)', '1-(1-a)*(1-a)'],
+      ['gate_nor', '(1-a)*(1-b)', '(1-a)*(1-a)'],
+      ['gate_xor', 'a+b-2*a*b', 'a+a-2*a*a'],
+      ['gate_not', '1-a', '1-a'],
+    ];
+    const type = forms.find(([, two, one]) => logic === (same ? one : two))?.[0];
+    if (!type) return false;
+    const pins: Array<[string, string]> = [['a', at(inputs[0]!)], ['y', out]];
+    if (type !== 'gate_not') pins.push(['b', at(inputs[1] ?? inputs[0]!)]);
+    addPart(type, label, { vdd }, pins);
+    return true;
   };
 
   const element = (line: Line, map: (node: string) => string, prefix: string, depth: number, stack: string[]) => {
@@ -204,7 +261,7 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
         if (value < 1e-12) approx('raised to 1 pF, the smallest capacitance simulated.');
         addPart('capacitor', label, { capacitance: value, ratedVoltage: 1000, esr: 1e-4 }, pins);
       } else {
-        addPart('inductor', label, { inductance: value, iSat: 1e6, dcr: 0.005 }, pins);
+        inductors.set(lower(label), addPart('inductor', label, { inductance: value, iSat: 1e6, dcr: 0.005 }, pins));
       }
       return;
     }
@@ -280,9 +337,15 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
       issues.add('approx', 'Diode curves are matched at 20 mA; the voltage at other currents differs a little.');
       if (bv && bv > 0 && bv <= 50) addPart('zener', label, { vz: bv }, pins);
       else if (vf >= 1.5 || /led/i.test(t[3]!)) {
-        const color = vf < 1.6 ? 'ir' : vf < 2.0 ? 'red' : vf < 2.5 ? 'green' : vf < 3.0 ? 'cyan' : 'blue';
+        // our own export names the colour in the model (amber and green drop almost the same voltage)
+        const named = t[3]!.match(/^DLED_(red|green|cyan|amber|blue|white|yellow|orange|ir|uv)$/i)?.[1];
+        const color = named ? lower(named) : vf < 1.6 ? 'ir' : vf < 2.0 ? 'red' : vf < 2.5 ? 'green' : vf < 3.0 ? 'cyan' : 'blue';
         addPart('led', label, { color }, pins);
-      } else addPart('diode', label, { vf: Math.round(vf * 1000) / 1000 }, pins);
+      } else {
+        // our own export writes the exact forward voltage into the model name (DVF70 = 0.7 V)
+        const own = Number(t[3]!.match(/^DVF(\d{2,3})$/i)?.[1] ?? Number.NaN) / 100;
+        addPart('diode', label, { vf: Number.isFinite(own) ? own : Math.round(vf * 1000) / 1000 }, pins);
+      }
       return;
     }
 
@@ -330,6 +393,39 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
       return;
     }
 
+    if (lead === 'J') {
+      if (t.length < 5) return skip('too few fields.');
+      const model = njf(t[4]!);
+      if (model && isPjf(model.type)) return skip('P-channel JFETs (PJF) are not supported: the simulator has no such part.');
+      if (!model && (models.has(t[4]!.toUpperCase()) || /pjf/i.test(t[4]!))) return skip(`model "${t[4]}" is not an N-channel JFET.`);
+      if (!model) approx(`model "${t[4]}" is not defined here; a generic N-channel JFET is used.`);
+      const p = model?.params ?? {};
+      const vto = Number.isFinite(p.VTO) ? p.VTO! : -2;
+      const area = t[5] !== undefined && parseSpiceNumber(t[5]) > 0 ? parseSpiceNumber(t[5]) : 1;
+      const beta = (p.BETA! > 0 ? p.BETA! : 1e-4) * area;
+      const vp = Math.min(-0.1, vto);
+      if (vp !== vto) approx('pinch-off voltage limited to -0.1 V.');
+      if (Object.keys(p).some((k) => k !== 'VTO' && k !== 'BETA' && p[k] !== 0)) approx('only Vto and Beta of the JFET model are simulated.');
+      const idss = Number((beta * vp * vp).toPrecision(6));
+      addPart('jfet_n', label, { vp, idss, maxPower: 25 }, [['d', net(1)], ['g', net(2)], ['s', net(3)]]);
+      return;
+    }
+
+    if (lead === 'K') {
+      if (t.length < 4) return skip('too few fields.');
+      const k = parseSpiceNumber(t[3]!);
+      if (!(k > 0 && k <= 1)) return skip(`coupling "${t[3]}" is not supported.`);
+      couplings.push({ dev, n: line.n, a: lower(`${prefix}${t[1]}`), b: lower(`${prefix}${t[2]}`), k });
+      return;
+    }
+
+    if (lead === 'B') {
+      const m = line.text.match(/^\S+\s+(\S+)\s+(\S+)\s+V=(.+)$/i);
+      const made = m && nodeName(m[2]!) === '0' && behavioural(label, map(nodeName(m[1]!)), m[3]!.replace(/\s+/g, ''), map);
+      if (!made) return skip('this behavioural source expression is not supported (only op-amp, regulator and logic gate forms are).');
+      return;
+    }
+
     if (lead === 'E') {
       const gain = t.length === 6 ? parseSpiceNumber(t[5]!) : Number.NaN;
       if (!Number.isFinite(gain)) return skip('only the plain form "E n+ n- nc+ nc- gain" is supported.');
@@ -349,6 +445,50 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
     skip(`"${lead}" elements are not supported.`);
   };
 
+  /** K cards: the coupled inductors become one transformer part (two windings, or three with a centre tap) */
+  function joinCoupled() {
+    const groups: Array<{ coils: Set<string>; cards: typeof couplings }> = [];
+    for (const c of couplings) {
+      const a = inductors.get(c.a);
+      const b = inductors.get(c.b);
+      if (!a || !b || a === b) {
+        issues.add('skipped', `${c.dev}: needs two different inductors from this netlist.`, c.n);
+        continue;
+      }
+      const hit = groups.filter((g) => g.coils.has(a) || g.coils.has(b));
+      const merged = { coils: new Set([a, b, ...hit.flatMap((g) => [...g.coils])]), cards: [c, ...hit.flatMap((g) => g.cards)] };
+      for (const g of hit) groups.splice(groups.indexOf(g), 1);
+      groups.push(merged);
+    }
+    const netOf = (id: string, pin: string) => [...nets].find(([, pins]) => pins.some((p) => p[0] === id && p[1] === pin))![0];
+    for (const g of groups) {
+      const coils = parts.filter((p) => g.coils.has(p.id)).map((p) => ({ id: p.id, label: p.label, h: Number(p.props!.inductance), a: netOf(p.id, 'a'), b: netOf(p.id, 'b') }));
+      const fail = () => issues.add('skipped', `${g.cards[0]!.dev}: this arrangement of coupled windings is not supported; the inductors are left uncoupled.`, g.cards[0]!.n);
+      const [p, s, s2] = coils;
+      const k = g.cards[0]!.k;
+      let type: ComponentType = 'transformer';
+      let secondary = s!.h;
+      let pins: Array<[string, string]> = [['p1', p!.a], ['p2', p!.b], ['s1', s!.a], ['s2', s!.b]];
+      if (coils.length === 3) {
+        if (s!.b !== s2!.a || Math.abs(s!.h - s2!.h) > 1e-9 * s!.h) { fail(); continue; }
+        type = 'transformer_ct';
+        secondary = 4 * s!.h; // each half has half the turns
+        pins = [['p1', p!.a], ['p2', p!.b], ['s1', s!.a], ['ct', s!.b], ['s2', s2!.b]];
+      } else if (coils.length !== 2) { fail(); continue; }
+      if (g.cards.some((c) => c.k !== k)) issues.add('approx', 'Windings with different couplings use the first coupling value.', g.cards[0]!.n);
+      for (const c of coils) {
+        parts.splice(parts.findIndex((x) => x.id === c.id), 1);
+        for (const [key, list] of nets) {
+          const kept = list.filter((pin) => pin[0] !== c.id);
+          if (kept.length) nets.set(key, kept);
+          else nets.delete(key);
+        }
+      }
+      const turnsRatio = Number(Math.sqrt(secondary / p!.h).toPrecision(9));
+      addPart(type, p!.label.replace(/_1$/, ''), { primaryInductance: p!.h, turnsRatio, couplingK: Math.min(k, 0.9999) }, pins);
+    }
+  }
+
   let top = main;
   let topMap = (node: string) => node;
   const only = subckts.entries().next().value;
@@ -358,6 +498,7 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
     topMap = (node) => node;
   }
   for (const line of top) element(line, topMap, '', 0, []);
+  joinCoupled();
 
   if (parts.length === 0) issues.add('note', 'No supported parts were found.');
   else if (!nets.has('0')) issues.add('note', 'No ground (node 0) in this netlist; add a GND part before trusting voltages.');
@@ -367,5 +508,6 @@ export function importSpiceNetlist(source: string, name = 'SPICE netlist'): Impo
     .map((label) => ({ label, pin: nets.get(label)?.[0] }))
     .filter((p): p is { label: string; pin: PinRef } => p.pin !== undefined);
   const document = buildDocument(title, parts, designNets, probes);
-  return { document, issues: issues.list(), partCount: parts.length };
+  // some cards (K) are resolved after the last line, so put the report back in file order
+  return { document, issues: [...issues.list()].sort((x, y) => (x.line ?? 0) - (y.line ?? 0)), partCount: parts.length };
 }

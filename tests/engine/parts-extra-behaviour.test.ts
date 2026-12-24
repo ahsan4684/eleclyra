@@ -10,7 +10,7 @@ import type { PlacedComponent, PropValue, WireSegment } from '../../src/engine/t
 import { SimulationKernel } from '../../src/engine/worker/simKernel.ts';
 import { Bench, I2cMaster } from '../helpers/busMaster.ts';
 
-const ANALOG = ['sound_sensor', 'flame_sensor', 'rain_sensor', 'water_level', 'obstacle_ir', 'touch_ttp223', 'vibration_sw420', 'reed_module', 'l9110s', 'laser_ky008', 'vibration_motor'];
+const ANALOG = ['sound_sensor', 'flame_sensor', 'rain_sensor', 'water_level', 'obstacle_ir', 'touch_ttp223', 'vibration_sw420', 'reed_module', 'l9110s', 'laser_ky008', 'vibration_motor', 'mq135_gas', 'mq7_co', 'mq3_alcohol', 'mq4_methane', 'mq5_lpg', 'mq8_h2', 'mq9_co_gas', 'water_tds', 'water_turbidity', 'temt_guva_uv', 'vibration_sw520'];
 
 describe('extra parts: catalog integrity', () => {
   it('resolves, has behaviour, unique pins on the grid and a real taxonomy leaf', () => {
@@ -117,6 +117,55 @@ describe('extra logic chips', () => {
       expect([out.q4, out.q5, out.q6], id).toEqual(['1', '1', '0']);
       expect(c.step({ rst: 1 }).q4).toBe('0');
     }
+  });
+
+  it('CD4060 counts an external clock on RS and can run from a crystal frequency', () => {
+    const c = chip('ic_cd4060');
+    let out = c.step({ rs: 0 });
+    for (let i = 0; i < 24; i++) {
+      c.step({ rs: 1 });
+      out = c.step({ rs: 0 });
+    }
+    expect([out.q4, out.q5, out.q6, out.rtc, out.ctc]).toEqual(['1', '1', '0', '1', '0']);
+    expect(c.step({ rst: 1 }).q4).toBe('0');
+
+    const x = chip('ic_cd4060', { crystalHz: 32768 });
+    x.step();
+    expect(x.step({}, 0.26).q14).toBe('1'); // 32768 Hz / 2^14 = 2 Hz
+    expect(x.step({}, 0.26).q14).toBe('0');
+  });
+
+  it('CD4060 oscillates with its datasheet R/C network and counts', () => {
+    const part = (id: string, type: PlacedComponent['type'], x: number, props: Record<string, PropValue> = {}): PlacedComponent =>
+      ({ id, type, label: id, x, y: 0, rotation: 0, props });
+    const components = [
+      part('v', 'dc_source', 0, { voltage: 5 }),
+      part('g', 'ground', 1000),
+      part('u', 'comparator', 2000, { deviceId: 'ic_cd4060', vdd: 5 }),
+      part('rt', 'resistor', 3000, { resistance: 100e3 }),
+      part('rs', 'resistor', 4000, { resistance: 1e6 }),
+      part('c', 'capacitor', 5000, { capacitance: 100e-9 }),
+    ];
+    const nets = ['v:pos u:vcc', 'v:neg g:gnd u:gnd u:rst', 'u:ctc c:a', 'u:rtc rt:a', 'u:rs rs:a', 'c:b rt:b rs:b'];
+    const wires: WireSegment[] = nets.flatMap((net, n) =>
+      net.split(' ').map((end, i) => {
+        const [id, pin] = end.split(':') as [string, string];
+        const p = getAllWorldPins(components.find((c) => c.id === id)!).find((q) => q.pinId === pin)!;
+        return { id: `w${n}_${i}`, points: [{ x: p.x, y: p.y }, { x: 9000 + n * 2000, y: 30000 + n * 7000 }] };
+      }),
+    );
+    const kernel = new SimulationKernel({ version: 1, name: 'x', components, wires, probes: createEmptyProbes() });
+    let prev = false;
+    let rises = 0;
+    for (let i = 0; i < 1000; i++) {
+      const snap = kernel.advance(0.001, 25, 2000);
+      const high = (snap.nodeVoltages[snap.netlist.pinToNode['u:q4']!] ?? 0) > 2.5;
+      if (high && !prev) rises++;
+      prev = high;
+    }
+    // about 1 / (2.2 RT CT) = 45 Hz, so Q4 (divide by 16) rises 2 to 4 times in one second
+    expect(rises).toBeGreaterThanOrEqual(2);
+    expect(rises).toBeLessThanOrEqual(4);
   });
 
   it('IR receiver emits a decodable NEC frame when a key is pressed', () => {
@@ -264,5 +313,43 @@ describe('extra sensor and driver modules', () => {
     expect(fwd('oa1') - fwd('oa2')).toBeGreaterThan(3.5);
     const stop = volts('l9110s', {}, ['aia', 'aib']);
     expect(Math.abs(stop('oa1') - stop('oa2'))).toBeLessThan(0.1);
+  });
+});
+
+describe('extra parts: gas, water, UV and tilt modules', () => {
+  it('MQ-3/4/5/8/9 raise AO with the gas level and pull DO low past the threshold', () => {
+    for (const id of ['mq3_alcohol', 'mq4_methane', 'mq5_lpg', 'mq8_h2', 'mq9_co_gas']) {
+      const clean = volts(id, { levelPct: 3 });
+      const gas = volts(id, { levelPct: 80 });
+      expect(gas('ao'), id).toBeGreaterThan(clean('ao') + 2);
+      expect(clean('do'), id).toBeGreaterThan(4);
+      expect(gas('do'), id).toBeLessThan(0.5);
+    }
+  });
+
+  it('analog water and UV sensors follow their calibration', () => {
+    expect(volts('water_tds', { ppm: 0 })('ao')).toBeLessThan(0.05);
+    expect(volts('water_tds', { ppm: 1000 })('ao')).toBeGreaterThan(2.1);
+    expect(volts('water_turbidity', { ntu: 0 })('ao')).toBeCloseTo(4.1, 1);
+    expect(volts('water_turbidity', { ntu: 3000 })('ao')).toBeCloseTo(1.1, 1);
+    expect(volts('temt_guva_uv', { uvIndex: 5 })('out')).toBeCloseTo(0.5, 2);
+    expect(volts('vibration_sw520', { tilted: true })('out')).toBeGreaterThan(4);
+    expect(volts('vibration_sw520', { tilted: false })('out')).toBeLessThan(0.5);
+  });
+
+  it('YF-S201 pulses at 7.5 Hz per litre per minute', () => {
+    const count = (flowLpm: number) => {
+      const c = chip('water_flow', { flowLpm });
+      let prev = '0';
+      let rises = 0;
+      for (let i = 0; i < 1000; i++) {
+        const out = c.step({}, 0.001).out!;
+        if (out === '1' && prev === '0') rises++;
+        prev = out;
+      }
+      return rises;
+    };
+    expect(count(0)).toBe(0);
+    expect(Math.abs(count(10) - 75)).toBeLessThanOrEqual(1);
   });
 });

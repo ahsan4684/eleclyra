@@ -1,11 +1,12 @@
 import { ADVANCED_LESSONS } from './advanced.ts';
 import { BEGINNER_LESSONS } from './beginner.ts';
 import { INTERMEDIATE_LESSONS } from './intermediate.ts';
+import { NEW_PART_LESSONS } from './newParts.ts';
 import type { Lesson, LessonLevel } from './types.ts';
 
 export type { Lesson, LessonLevel } from './types.ts';
 
-export const LESSONS: Lesson[] = [...BEGINNER_LESSONS, ...INTERMEDIATE_LESSONS, ...ADVANCED_LESSONS];
+export const LESSONS: Lesson[] = [...BEGINNER_LESSONS, ...NEW_PART_LESSONS, ...INTERMEDIATE_LESSONS, ...ADVANCED_LESSONS];
 
 export const LEVELS: Array<{ id: LessonLevel; title: string }> = [
   { id: 'beginner', title: 'Beginner' },

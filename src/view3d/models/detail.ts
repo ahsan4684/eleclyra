@@ -42,9 +42,29 @@ export type DetailId =
   | 'transformer_sense'
   | 'current_sense'
   | 'seg4'
-  | 'sensor_chip';
+  | 'sensor_chip'
+  | 'tds_probe'
+  | 'turbidity'
+  | 'flow'
+  | 'uv'
+  | 'tilt'
+  | 'mic'
+  | 'rain'
+  | 'water_level'
+  | 'coin_motor'
+  | 'laser';
 
 const RULES: Array<[RegExp, DetailId]> = [
+  [/^water_tds$/, 'tds_probe'],
+  [/^water_turbidity$/, 'turbidity'],
+  [/^water_flow$/, 'flow'],
+  [/^temt_guva_uv$/, 'uv'],
+  [/^vibration_sw520$/, 'tilt'],
+  [/^sound_/, 'mic'],
+  [/^rain_/, 'rain'],
+  [/^water_level$/, 'water_level'],
+  [/^vibration_motor$/, 'coin_motor'],
+  [/^laser_/, 'laser'],
   [/^(atmega(8a|16a|32a|328p)_dip|attiny(85|13a)|pic16f877a|at89c51)$/, 'dip_chip'],
   [/^(arduino_mega|atmega2560_tqfp)$/, 'mega'],
   [/^arduino_leonardo$/, 'leonardo'],

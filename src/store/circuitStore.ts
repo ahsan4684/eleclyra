@@ -1,8 +1,11 @@
 import { attachDebugger } from '../debugger/store.ts';
 import { create } from 'zustand';
+import { keepBackup, reportSave } from './storageStatus.ts';
 import { applyDmmProbe, moveDmmRedLeadToJack } from '../canvas/dmmProbe.ts';
 import type { SimRenderData } from '../canvas/renderer.ts';
 import { getComponentBounds, remapWires, snapPoint } from '../canvas/router.ts';
+import { disableScripts, protectLocalIcs } from '../share/sharedSafety.ts';
+import { askToRunScripts, hasUnknownScripts, scriptsOf, trustScripts } from '../share/scriptTrust.ts';
 import { parseCircuitFile } from '../types/circuit.ts';
 import type { ViewportTool } from '../canvas/SchematicViewport.ts';
 import { autoDetectChannelMapping } from '../engine/analyzer/protocolDecoder.ts';
@@ -371,7 +374,10 @@ export interface CircuitStoreState {
   stepOnce: () => void;
   resetSim: () => void;
   loadPreset: (presetId: string) => void;
-  importDocument: (doc: CircuitDocument) => void;
+  /** Asks before running unknown scripts and never overwrites a different local chip with the same id */
+  importDocument: (doc: CircuitDocument, opts?: { scriptsApproved?: boolean }) => void;
+  /** For chips read from a file (same protections); returns the id it was stored under */
+  importCustomIc: (ic: CustomIcDefinition) => string;
 
   setShowCustomIcStudio: (open: boolean, editingCustomIcId?: string | null) => void;
   registerCustomIc: (ic: CustomIcDefinition) => void;
@@ -474,7 +480,8 @@ function loadStoredCustomIcs(): CustomIcDefinition[] {
         try {
           out.push(parseCustomIcFile(JSON.stringify(item)));
         } catch {
-          // Ignore corrupted entry
+          // skip the corrupted entry, but keep the text: the next save would drop it
+          keepBackup(window.localStorage, CUSTOM_ICS_STORAGE_KEY, raw);
         }
       }
       return out;
@@ -489,9 +496,10 @@ function persistCustomIcs(list: CustomIcDefinition[]): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(CUSTOM_ICS_STORAGE_KEY, JSON.stringify(list));
+      reportSave('parts', true);
     }
   } catch {
-    // Ignore quota/storage errors
+    reportSave('parts', false);
   }
 }
 
@@ -507,9 +515,10 @@ interface Autosave {
 }
 
 function readAutosave(): Autosave | null {
+  let raw: string | null = null;
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(AUTOSAVE_KEY);
+    raw = window.localStorage.getItem(AUTOSAVE_KEY);
     if (!raw || raw.length > AUTOSAVE_MAX_CHARS) return null;
     const { document } = parseCircuitFile(raw);
     const extra = JSON.parse(raw) as { activePresetId?: unknown; speed?: unknown };
@@ -520,7 +529,8 @@ function readAutosave(): Autosave | null {
       speed: Number.isFinite(speed) && speed > 0 && speed <= 100 ? speed : null,
     };
   } catch {
-    // corrupted or unreadable: start from the default demo
+    // corrupted or unreadable: set it aside and start from the default demo
+    if (raw) keepBackup(window.localStorage, AUTOSAVE_KEY, raw);
     return null;
   }
 }
@@ -540,12 +550,16 @@ function writeAutosave(doc: CircuitDocument, activePresetId: string, speed: numb
       activePresetId,
       speed,
     });
-    if (json.length > AUTOSAVE_MAX_CHARS) return;
+    if (json.length > AUTOSAVE_MAX_CHARS) return reportSave('circuit', false);
     const check = parseCircuitFile(json).document;
-    if (check.components.length !== doc.components.length || check.wires.length !== doc.wires.length) return;
+    if (check.components.length !== doc.components.length || check.wires.length !== doc.wires.length) {
+      return reportSave('circuit', false);
+    }
     window.localStorage.setItem(AUTOSAVE_KEY, json);
+    reportSave('circuit', true);
   } catch {
     // quota exceeded or storage blocked
+    reportSave('circuit', false);
   }
 }
 
@@ -901,8 +915,19 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     setShowCustomIcStudio: (open, editingCustomIcId = null) =>
       set({ showCustomIcStudio: open, editingCustomIcId }),
 
+    importCustomIc: (ic) => {
+      const st = get();
+      let doc: CircuitDocument = { ...st.document, components: [], wires: [], customIcs: { [ic.id]: ic } };
+      if (hasUnknownScripts(doc, st.customIcLibrary, st.document) && !askToRunScripts(ic.name)) doc = disableScripts(doc);
+      const safe = Object.values(protectLocalIcs(doc, st.customIcLibrary).customIcs!)[0]!;
+      get().registerCustomIc(safe);
+      return safe.id;
+    },
+
     registerCustomIc: (ic) => {
       const st = get();
+      // versions already in the library stay trusted, so files saved with them reopen without a question
+      trustScripts(scriptsOf([ic, ...st.customIcLibrary]));
       const idx = st.customIcLibrary.findIndex((item) => item.id === ic.id);
       const nextLib =
         idx >= 0
@@ -927,6 +952,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     deleteCustomIc: (icId) => {
       const st = get();
+      trustScripts(scriptsOf(st.customIcLibrary));
       const nextLib = st.customIcLibrary.filter((ic) => ic.id !== icId);
       persistCustomIcs(nextLib);
       set({
@@ -1091,8 +1117,14 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       syncDocToWorker(doc, true);
     },
 
-    importDocument: (doc) => {
-      const clean = structuredClone(doc);
+    importDocument: (doc, opts) => {
+      const before = get();
+      const allowed =
+        opts?.scriptsApproved ||
+        !hasUnknownScripts(doc, before.customIcLibrary, before.document) ||
+        askToRunScripts(doc.name);
+      if (allowed) trustScripts(scriptsOf([], doc));
+      const clean = structuredClone(protectLocalIcs(allowed ? doc : disableScripts(doc), before.customIcLibrary));
       scopeBufferRef.clear();
       logicBufferRef.clear();
 
@@ -1555,4 +1587,10 @@ useCircuitStore.subscribe((state, prev) => {
   autosaveTimer = setTimeout(flushAutosave, AUTOSAVE_DELAY_MS);
 });
 
-if (typeof window !== 'undefined') window.addEventListener?.('pagehide', flushAutosave);
+if (typeof window !== 'undefined') {
+  window.addEventListener?.('pagehide', flushAutosave);
+  // phones may kill a background tab without ever firing pagehide
+  window.document?.addEventListener?.('visibilitychange', () => {
+    if (window.document.visibilityState === 'hidden') flushAutosave();
+  });
+}

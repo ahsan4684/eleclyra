@@ -63,7 +63,7 @@ export function OnboardingTour({ request = 0 }: { request?: number }) {
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby="tour-title"
+      aria-labelledby="tour-title" aria-modal="true"
       aria-describedby="tour-text"
       onCancel={finish}
       onKeyDown={trapTab}

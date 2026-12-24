@@ -51,7 +51,7 @@ describe('storage and integer types', () => {
     expect(error(f + sketch('f(1, 2);'))).toMatch(/expects 1/);
     expect(error(sketch('digitalWrite(13);'))).toMatch(/expects 2/);
     expect(error(sketch('double d = 1;'))).toMatch(/not supported/);
-    expect(error(sketch('Serial.print(5, HEX);'))).toMatch(/not supported|Undeclared/);
+    expect(error(sketch('Serial.print(5, HEX, 2);'))).toMatch(/expects/);
     expect(error(f + sketch('int a[2]; f(a);'))).toMatch(/mismatch/);
     expect(error(sketch('break;'))).toMatch(/outside/);
   });

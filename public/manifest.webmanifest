@@ -1,5 +1,7 @@
 {
   "id": "./",
+  "lang": "en",
+  "dir": "ltr",
   "name": "Eleclyra electronics lab",
   "short_name": "Eleclyra",
   "description": "Mixed-signal, microcontroller and FPGA circuit simulator with a 3D board view.",

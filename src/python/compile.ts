@@ -309,6 +309,78 @@ const returns = (stmts: Stmt[]): boolean =>
   );
 const jumps = (stmts: Stmt[]): boolean => returns(stmts) || stmts.some((s) => s.k === 'break' || s.k === 'continue');
 
+type ClassStmt = Extract<Stmt, { k: 'class' }>;
+
+/** Copies an AST, letting `swap` replace any node */
+function rewrite<N>(node: N, swap: (n: Expr) => Expr | undefined): N {
+  if (Array.isArray(node)) return node.map((n) => rewrite(n, swap)) as N;
+  if (!node || typeof node !== 'object') return node;
+  const swapped = swap(node as unknown as Expr);
+  if (swapped) return swapped as N;
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, rewrite(v, swap)])) as N;
+}
+
+/**
+ * Single inheritance by copying: a subclass gets its own copy of every base method it does not override, so `self` keeps
+ * one static type. `super().m()` becomes a call to a copy of the base method named `m@Base`.
+ */
+function inherit(program: Stmt[]): Stmt[] {
+  const flat = new Map<string, Def[]>();
+  const bases = new Set<string>();
+  for (const s of program) {
+    if (s.k !== 'class') continue;
+    const base = s.base;
+    let from: Def[] = [];
+    if (base !== undefined) {
+      if (Object.hasOwn(EXCEPTIONS, base) || base === 'BaseException') fail(s.line, 'Custom exception classes are not supported');
+      from = flat.get(base) ?? fail(s.line, `Base class '${base}' must be a class defined above '${s.name}'`);
+      bases.add(base);
+    }
+    const supers = new Map<string, Def>();
+    const own = s.methods.map((m) => ({
+      ...m,
+      body: rewrite(m.body, (x) => {
+        if (x.k !== 'call' || x.fn.k !== 'attr') return undefined;
+        const { obj, name } = x.fn;
+        if (obj.k !== 'call' || obj.fn.k !== 'name' || obj.fn.id !== 'super') return undefined;
+        if (base === undefined) fail(x.line, `super() needs a base class, and '${s.name}' has none`);
+        if (obj.args.length || obj.kw.length) fail(x.line, 'Write super() without arguments');
+        const self = m.params[0];
+        if (!self) return undefined;
+        let found = from.find((d) => d.name === name);
+        if (!found && name === '__init__') found = { k: 'def', line: s.line, name, params: ['self'], body: [] };
+        if (!found) fail(x.line, `AttributeError: '${base}' has no method '${name}'`);
+        const to = `${name}@${base}`;
+        supers.set(to, { ...found, name: to });
+        const recurse = (e: Expr) => rewrite(e, () => undefined);
+        const fn: Expr = { k: 'attr', line: x.line, name: to, obj: { k: 'name', line: x.line, id: self } };
+        return { ...x, fn, args: x.args.map(recurse), kw: x.kw };
+      }),
+    }));
+    const names = new Set(own.map((m) => m.name));
+    if (names.size !== own.length) fail(s.line, `A method of '${s.name}' is defined twice`);
+    flat.set(s.name, [...own, ...from.filter((m) => !names.has(m.name)), ...supers.values()]);
+  }
+  if (!bases.size) return program;
+
+  // Calls are resolved by name, so a copy nobody names cannot run; leaving it out keeps its unused parameters untyped
+  const called = new Set(['__init__']);
+  const made = new Set<string>();
+  const note = (x: Expr) => {
+    if (x.k === 'attr') called.add(x.name);
+    if (x.k === 'call' && x.fn.k === 'name') made.add(x.fn.id);
+    return undefined;
+  };
+  rewrite(program, note);
+  rewrite([...flat.values()], note);
+  return program.map((s): Stmt => {
+    if (s.k !== 'class') return s;
+    if (bases.has(s.name) && !made.has(s.name)) return { ...s, methods: [] } satisfies ClassStmt;
+    const own = new Set(s.methods.map((m) => m.name));
+    return { ...s, methods: flat.get(s.name)!.filter((m) => own.has(m.name) || called.has(m.name)) };
+  });
+}
+
 class Gen {
   private out: string[] = [];
   private indent = 1;
@@ -322,6 +394,9 @@ class Gen {
   private recursive = new Set<string>();
   private listInit = new Set<string>();
   private temps = 0;
+  /** C library objects of the simulated modules: name -> global declaration */
+  private devices = new Map<string, string>();
+  private headers = new Set<string>();
   private scope: Scope = { fn: null, assigned: new Set(), decls: [], loops: 0, tries: [] };
   private catching = false;
   readonly warnings: string[] = [];
@@ -352,10 +427,12 @@ class Gen {
     for (const m of s.methods) {
       const self = m.params[0];
       if (!self) fail(m.line, `Method '${m.name}' needs 'self' as its first parameter`);
-      if (m.name.startsWith('__') && m.name !== '__init__') fail(m.line, `'${m.name}' is not supported (only __init__)`);
-      this.addFn({ ...m, name: `${s.name}.${m.name}` }, `um${cls.index}_${m.name}`, cls);
+      const [plain, base] = m.name.split('@') as [string, string?];
+      if (plain.startsWith('__') && plain !== '__init__') fail(m.line, `'${plain}' is not supported (only __init__)`);
+      const cName = base ? `us${cls.index}_${this.classes.get(base)!.index}_${plain}` : `um${cls.index}_${plain}`;
+      this.addFn({ ...m, name: `${s.name}.${m.name}` }, cName, cls);
       this.facts.types.set(`l${this.fns.size - 1}_${self}`, `obj:${s.name}`);
-      if (m.name !== '__init__') continue;
+      if (plain !== '__init__') continue;
       walk(m.body, (x) => {
         if ((x.k === 'assign' || x.k === 'aug') && x.target.k === 'attr' && x.target.obj.k === 'name' && x.target.obj.id === self) {
           cls.attrs.add(x.target.name);
@@ -511,6 +588,8 @@ class Gen {
       .map((k) => (k === 'fail' && this.catching ? CATCHING_FAIL : HELPERS[k]![1]));
     return [
       '// Generated from MicroPython. Edit the Python source, not this file.',
+      ...[...this.headers].map((h) => `#include <${h}.h>`),
+      ...this.devices.values(),
       ...globals,
       ...helpers,
       ...protos,
@@ -580,6 +659,9 @@ class Gen {
     }
     if (old === undefined || old === '?' || (old === 'list:?' && isList(t))) this.facts.types.set(c, t);
     else if (t !== '?' && t !== 'list:?' && old !== t) {
+      if (isObj(old) && isObj(t)) {
+        fail(line, `'${name}' holds both ${old.slice(4)} and ${t.slice(4)} objects; a variable keeps one class (no polymorphism)`);
+      }
       fail(line, `'${name}' changes type from ${old} to ${t}; a variable must keep one type`);
     }
   }
@@ -723,13 +805,22 @@ class Gen {
 
   private importStmt(s: Extract<Stmt, { k: 'import' | 'from' }>): void {
     const MODULES: Record<string, string[]> = {
-      machine: ['Pin', 'PWM', 'ADC'],
+      machine: ['Pin', 'PWM', 'ADC', 'I2C', 'SoftI2C'],
+      dht: ['DHT11', 'DHT22'],
+      onewire: ['OneWire'],
+      ds18x20: ['DS18X20'],
+      servo: ['Servo'],
+      i2c_lcd: ['I2cLcd'],
+      machine_i2c_lcd: ['I2cLcd'],
+      pico_i2c_lcd: ['I2cLcd'],
       time: ['sleep', 'sleep_ms', 'sleep_us', 'ticks_ms', 'ticks_us', 'ticks_diff', 'ticks_add'],
       micropython: ['const'],
+      math: ['sqrt', 'floor', 'ceil', 'pow', 'fabs', 'pi'],
+      random: ['randint', 'randrange', 'choice', 'seed'],
     };
     const canon = s.module === 'utime' ? 'time' : s.module;
     const names = MODULES[canon];
-    if (!names) fail(s.line, `Module '${s.module}' is not available (only machine, time, utime, micropython)`);
+    if (!names) fail(s.line, `Module '${s.module}' is not available (only ${Object.keys(MODULES).join(', ')}, utime)`);
     if (s.k === 'import') {
       this.imports.set(s.alias, canon);
       return;
@@ -923,7 +1014,7 @@ class Gen {
       value.k === 'bin' && value.op === '*' && value.left.k === 'list' && value.left.items.length === 1 ? value : null;
     if (value.k === 'dict') return this.dictCreate(c, target.id, value);
     if (value.k === 'list' || repeat) {
-      if (this.scope.fn) fail(target.line, 'Lists can only be created at the top level, not inside functions');
+      this.ownList(c, target.line);
       if (this.listInit.has(c) || (this.facts.types.has(c) && !isList(this.facts.types.get(c)!))) {
         fail(target.line, `'${target.id}' already exists; a list is created once and keeps its size`);
       }
@@ -940,6 +1031,10 @@ class Gen {
       return;
     }
 
+    // one DS18B20 per pin, so scan() finds the single ROM 0
+    if (value.k === 'call' && value.fn.k === 'attr' && value.fn.name === 'scan' && this.value(value.fn.obj).t.startsWith('ds18:')) {
+      return this.assign(target, { k: 'list', line: value.line, items: [{ k: 'int', line: value.line, v: 0 }] });
+    }
     const v = this.value(value);
     if (v.t === 'none') fail(target.line, 'None cannot be stored in a variable');
     if (isList(v.t)) fail(target.line, 'A list cannot be copied to another variable');
@@ -949,6 +1044,19 @@ class Gen {
     this.line(`${c} = ${v.c};`);
     const pin = this.staticPin(value);
     if (pin !== undefined) this.pinOf.set(c, pin);
+  }
+
+  /** Lists live in static storage, which every call of a recursive function would share */
+  private notRecursive(line: number): void {
+    const fn = this.scope.fn;
+    if (fn && this.recursive.has(fn.def.name)) fail(line, 'Lists cannot be created inside a recursive function');
+  }
+
+  /** A list local to a function is a static array too; it is filled again on every call */
+  private ownList(c: string, line: number): void {
+    this.notRecursive(line);
+    // ':' cannot occur in a Python name, so this never replaces a global variable
+    if (this.scope.fn && c.startsWith('l')) this.globals.set(`:${c}`, c);
   }
 
   private fillList(c: string, name: string, items: Expr[], line: number): void {
@@ -1025,7 +1133,7 @@ class Gen {
     } else {
       let list: string;
       if (it.k === 'list') {
-        if (this.scope.fn) fail(s.line, 'Lists can only be used at the top level, not inside functions');
+        this.notRecursive(s.line);
         const hidden = `seq${s.line}`;
         list = `g_${hidden}`;
         this.globals.set(hidden, list);
@@ -1429,7 +1537,7 @@ class Gen {
   private variable(name: string, line: number): Val {
     const fn = this.scope.fn;
     if (this.fns.has(name)) fail(line, `'${name}' is a function; call it with ()`);
-    if (this.classes.has(name)) fail(line, `'${name}' is a class; create one with ${name}()`);
+    if (this.classes.has(name)) fail(line, `'${name}' is a class; create one with ${name}(). To call a base class method use super()`);
     if (!fn?.locals.has(name) && !this.globals.has(name)) {
       fail(line, this.imports.has(name) ? `'${name}' cannot be used as a value` : `NameError: '${name}' is not defined`);
     }
@@ -1452,6 +1560,9 @@ class Gen {
   }
 
   private callExpr(e: Extract<Expr, { k: 'call' }>, statement: boolean): Val {
+    if (e.fn.k === 'name' && e.fn.id === 'super' && !this.fns.has('super')) {
+      fail(e.line, 'super() only works as super().method(...) inside a method of a class with a base class');
+    }
     if (e.fn.k === 'name' && this.fns.has(e.fn.id)) return this.userCall(e, this.fns.get(e.fn.id)!, statement);
     if (e.fn.k === 'name' && this.classes.has(e.fn.id)) return this.construct(e, this.classes.get(e.fn.id)!);
     const name = this.builtin(e.fn);
@@ -1468,10 +1579,81 @@ class Gen {
       case 'print':
         this.print(e);
         return none('');
+      case 'math.sqrt':
+      case 'math.fabs': {
+        const v = this.number(this.args(e, 1, 1, name)[0]!, `${name}()`);
+        return { c: `${name === 'math.sqrt' ? 'sqrt' : 'abs'}((float)${v.c})`, t: 'float' };
+      }
+      case 'math.floor':
+      case 'math.ceil': {
+        const v = this.number(this.args(e, 1, 1, name)[0]!, `${name}()`);
+        return { c: v.t === 'float' ? `${name.slice(5)}(${v.c})` : v.c, t: 'int' };
+      }
+      case 'math.pow': {
+        const [a, b] = this.args(e, 2, 2, name).map((x) => this.number(x, `${name}()`));
+        return { c: `pow((float)${a!.c}, (float)${b!.c})`, t: 'float' };
+      }
+      case 'random.randint': {
+        const [a, b] = this.args(e, 2, 2, name).map((x) => this.int(x, `${name}()`));
+        return { c: `random(${a}, (${b}) + 1)`, t: 'int' };
+      }
+      case 'random.randrange': {
+        const a = this.args(e, 1, 2, name).map((x) => this.int(x, `${name}()`));
+        return { c: `random(${a.join(', ')})`, t: 'int' };
+      }
+      case 'random.seed':
+        return none(`randomSeed(${one()})`);
+      case 'random.choice': {
+        const list = this.args(e, 1, 1, name)[0]!;
+        this.imports.set('__randrange', 'random.randrange');
+        const call = (id: string, x: Expr): Expr => ({ k: 'call', line: e.line, fn: { k: 'name', line: e.line, id }, args: [x], kw: [] });
+        return this.value({ k: 'index', line: e.line, obj: list, index: call('__randrange', call('len', list)) });
+      }
       case 'machine.Pin':
         return { c: this.newPin(e), t: 'pin' };
       case 'machine.PWM':
-        return { c: this.newPwm(e), t: 'pwm' };
+        return this.newPwm(e);
+      case 'machine.I2C':
+      case 'machine.SoftI2C':
+        this.args(e, 0, 1, 'I2C', ['scl', 'sda', 'freq']);
+        if (e.kw.some(([k]) => k !== 'freq')) this.warnings.push(`Note: line ${e.line}: I2C always uses the board's own SDA and SCL pins`);
+        return { c: '0', t: 'i2c' };
+      case 'dht.DHT11':
+      case 'dht.DHT22': {
+        const pin = this.devicePin(this.args(e, 1, 1, name)[0]!);
+        const kind = name.slice(4);
+        const obj = this.device('DHT', `pydht${pin}_${kind}`, (n) => `DHT ${n}(${pin}, ${kind});`);
+        this.line(`${obj}.begin();`);
+        return { c: '0', t: `${kind.toLowerCase()}:${obj}` };
+      }
+      case 'onewire.OneWire':
+        return { c: '0', t: `onewire:${this.devicePin(this.args(e, 1, 1, name)[0]!)}` };
+      case 'ds18x20.DS18X20': {
+        const bus = this.value(this.args(e, 1, 1, name)[0]!);
+        if (bus.t === '?' && !this.final) return { c: '0', t: '?' };
+        if (!bus.t.startsWith('onewire:')) fail(e.line, 'DS18X20() needs a onewire.OneWire bus');
+        const pin = bus.t.slice(8);
+        this.device('OneWire', `pyow${pin}`, (n) => `OneWire ${n}(${pin});`);
+        const obj = this.device('DallasTemperature', `pyds${pin}`, (n) => `DallasTemperature ${n}(&pyow${pin});`);
+        this.line(`${obj}.begin();`);
+        return { c: '0', t: `ds18:${obj}` };
+      }
+      case 'servo.Servo': {
+        const obj = this.servo(this.devicePin(this.args(e, 1, 1, 'Servo')[0]!));
+        return { c: '0', t: `servo:${obj}` };
+      }
+      case 'i2c_lcd.I2cLcd':
+      case 'machine_i2c_lcd.I2cLcd':
+      case 'pico_i2c_lcd.I2cLcd': {
+        const [bus, ...rest] = this.args(e, 4, 4, 'I2cLcd');
+        this.expect(this.value(bus!), ['i2c'], e.line, 'I2cLcd()');
+        const [addr, rows, cols] = rest.map((x) => this.constant(x) ?? fail(e.line, 'The I2cLcd address and size must be constants'));
+        this.headers.add('Wire');
+        const obj = this.device('LiquidCrystal_I2C', `pylcd${addr}_${cols}x${rows}`, (n) => `LiquidCrystal_I2C ${n}(${addr}, ${cols}, ${rows});`);
+        this.line(`${obj}.init();`);
+        this.line(`${obj}.backlight();`);
+        return { c: '0', t: `lcd:${obj}` };
+      }
       case 'machine.ADC':
         return { c: String(this.adcPin(e)), t: 'adc' };
       case 'time.sleep':
@@ -1565,7 +1747,9 @@ class Gen {
   }
 
   private attribute(e: Extract<Expr, { k: 'attr' }>): Val {
-    if (this.builtin(e) !== undefined) fail(e.line, `'.${e.name}' is not supported here`);
+    const known = this.builtin(e);
+    if (known === 'math.pi') return { c: floatLit(Math.PI), t: 'float' };
+    if (known !== undefined) fail(e.line, `'.${e.name}' is not supported here`);
     const obj = this.value(e.obj);
     if (obj.t === '?' && !this.final) return { c: '0', t: '?' };
     const cls = this.classOf(obj, e.line, e.name);
@@ -1592,8 +1776,17 @@ class Gen {
 
   private userCall(e: Extract<Expr, { k: 'call' }>, fn: Fn, statement: boolean, self?: Val): Val {
     const { name, params, line } = fn.def;
-    const want = params.length - (self ? 1 : 0);
-    const args = this.args(e, want, want, name);
+    const skip = self ? 1 : 0;
+    const want = params.length - skip;
+    const defaults = fn.def.defaults ?? [];
+    const names = params.slice(skip);
+    const given = this.args(e, 0, want, name, defaults.length ? names : []);
+    const args: Expr[] = [];
+    names.forEach((p, i) => {
+      const value = given[i] ?? e.kw.find(([k]) => k === p)?.[1] ?? defaults[i + skip];
+      if (value) args.push(value);
+    });
+    if (args.length !== want) this.args({ ...e, kw: [] }, want, want, name);
     const values = [...(self ? [self] : []), ...args.map((a) => this.value(a))].map((v, i) => {
       if (!['int', 'float', 'bool', 'str', 'pin', 'pwm', 'adc', '?'].includes(v.t) && !isObj(v.t)) fail(e.line, `A ${v.t} cannot be passed to a function`);
       this.learn(this.cname(fn, params[i]!), v.t, e.line, `parameter '${params[i]}'`);
@@ -1628,6 +1821,7 @@ class Gen {
     if (obj.t === '?' && !this.final && this.callees(e).length) return { c: '0', t: '?' };
     const m = fn.name;
     const act = (c: string): Val => ({ c, t: 'none' });
+    if (obj.t.includes(':')) return this.deviceMethod(e, m, obj.t) ?? fail(e.line, `'.${m}()' is not supported for ${obj.t.split(':')[0]}`);
     const set = (v: string | number) => act(this.call('pins', 'pyrt_pin_set', obj.c, v));
     if (obj.t === 'pin' || obj.t === '?') {
       if (m === 'value') {
@@ -1739,10 +1933,104 @@ class Gen {
     return String(bit);
   }
 
-  private newPwm(e: Extract<Expr, { k: 'call' }>): string {
+  // ---------- simulated modules ----------
+
+  private device(header: string, name: string, declare: (name: string) => string): string {
+    this.headers.add(header);
+    this.devices.set(name, declare(name));
+    return name;
+  }
+
+  private devicePin(e: Expr): number {
+    const bit = this.staticPin(e) ?? (e.k === 'name' ? this.pinOf.get(this.cname(this.scope.fn, e.id)) : undefined);
+    return bit ?? this.pinNumber(e);
+  }
+
+  private servo(pin: number): string {
+    const obj = this.device('Servo', `pysv${pin}`, (n) => `Servo ${n};`);
+    this.line(`${obj}.attach(${pin});`);
+    return obj;
+  }
+
+  /** A pulse width in microseconds; 0 leaves the shaft where it is */
+  private pulse(obj: string, us: string): void {
+    const t = this.temp('int', us);
+    this.line(`if (${t} > 0) ${obj}.write(max(${t}, 544));`);
+  }
+
+  /** Methods of the module objects, or undefined when the object has no such method */
+  private deviceMethod(e: Extract<Expr, { k: 'call' }>, m: string, type: string): Val | undefined {
+    const [kind, obj] = type.split(':') as [string, string];
+    const none = (c = ''): Val => ({ c, t: 'none' });
+    const arg = (n = 1) => this.args(e, n, n, m);
+    const int = (x: Expr) => this.int(x, `${m}()`);
+    if (kind === 'dht11' || kind === 'dht22') {
+      if (m === 'measure') {
+        arg(0);
+        this.use('fail');
+        const t = this.temp('float', `${obj}.readTemperature()`);
+        this.line(`if (${t} != ${t}) pyrt_fail("OSError: DHT sensor did not answer on line ", ${e.line});`);
+        return none();
+      }
+      if (m === 'temperature' || m === 'humidity') {
+        arg(0);
+        const c = `${obj}.read${m === 'temperature' ? 'Temperature' : 'Humidity'}()`;
+        return kind === 'dht11' ? { c: `(int)(${c})`, t: 'int' } : { c, t: 'float' };
+      }
+    } else if (kind === 'ds18') {
+      if (m === 'convert_temp') {
+        arg(0);
+        return none(`${obj}.requestTemperatures()`);
+      }
+      if (m === 'read_temp') return { c: `${obj}.getTempCByIndex(${int(arg()[0]!)})`, t: 'float' };
+    } else if (kind === 'servo') {
+      if (m === 'write' || m === 'angle') return none(`${obj}.write(constrain(${int(arg()[0]!)}, 0, 180))`);
+      if (m === 'write_us') {
+        this.pulse(obj, int(arg()[0]!));
+        return none();
+      }
+    } else if (kind === 'spwm') {
+      if (m === 'duty_u16' || m === 'duty' || m === 'duty_ns') {
+        if (m === 'duty' && !this.board.hasDuty) fail(e.line, 'This board has no duty(); use duty_u16()');
+        const d = int(arg()[0]!);
+        this.pulse(obj, m === 'duty_ns' ? `${d} / 1000` : `constrain(${d}, 0, ${m === 'duty' ? 1023 : 65535}) * 20000 / ${m === 'duty' ? 1023 : 65535}`);
+        return none();
+      }
+      if (m === 'deinit') {
+        arg(0);
+        return none();
+      }
+    } else if (kind === 'lcd') {
+      if (m === 'clear') {
+        arg(0);
+        return none(`${obj}.clear()`);
+      }
+      if (m === 'move_to') {
+        const [x, y] = arg(2);
+        return none(`${obj}.setCursor(${int(x!)}, ${int(y!)})`);
+      }
+      if (m === 'putstr' || m === 'putchar') {
+        const v = this.value(arg()[0]!);
+        this.expect(v, ['str'], e.line, `${m}()`);
+        return none(`${obj}.print(${v.c})`);
+      }
+    }
+    return undefined;
+  }
+
+  private newPwm(e: Extract<Expr, { k: 'call' }>): Val {
     const a = this.args(e, 1, 1, 'PWM', ['freq', 'duty', 'duty_u16']);
     const v = this.value(a[0]!);
     this.expect(v, ['pin'], e.line, 'PWM()');
+    // 40 to 60 Hz is a hobby servo signal, which the Servo library produces
+    const freq = e.kw.find(([k]) => k === 'freq')?.[1];
+    const hz = freq ? this.constant(freq) : undefined;
+    const wired = this.devicePin.bind(this);
+    if (hz !== undefined && hz >= 40 && hz <= 60) {
+      const out: Val = { c: v.c, t: `spwm:${this.servo(wired(a[0]!))}` };
+      for (const [k, x] of e.kw) if (k !== 'freq') this.deviceMethod({ ...e, args: [x], kw: [] }, k, out.t);
+      return out;
+    }
     const pin = this.temp('int', v.c);
     for (const [k, x] of e.kw) {
       if (k === 'freq') this.frequency(x);
@@ -1752,7 +2040,7 @@ class Gen {
         this.line(`${this.call(helper, `pyrt_${helper}`, pin, this.int(x, k), e.line)};`);
       }
     }
-    return pin;
+    return { c: pin, t: 'pwm' };
   }
 
   private adcPin(e: Extract<Expr, { k: 'call' }>): number {
@@ -1815,10 +2103,16 @@ class Gen {
     const item = (x: Expr): void => {
       if (x.k === 'str') return text(x.v);
       if (x.k === 'fstr') return x.parts.forEach((p) => (typeof p === 'string' ? text(p) : item(p)));
+      if (x.k === 'call' && x.fn.k === 'name' && x.fn.id === '__fixed') {
+        const n = this.number(x.args[0]!, 'a :.Nf format');
+        const held = this.temp(n.t, n.c);
+        later.push(() => this.line(`Serial.print((float)${held}, ${this.constant(x.args[1]!)});`));
+        return;
+      }
       if (x.k === 'call' && this.builtin(x.fn) === 'str') return item(this.args(x, 1, 1, 'str')[0]!);
       if (x.k === 'bin' && x.op === '+' && this.isText(x)) {
         for (const side of [x.left, x.right]) {
-          if (!this.isText(side)) fail(x.line, 'Join text and numbers with str(), for example "v=" + str(v)');
+          if (this.final && !this.isText(side)) fail(x.line, 'Join text and numbers with str(), for example "v=" + str(v)');
           item(side);
         }
         return;
@@ -1837,6 +2131,11 @@ class Gen {
   }
 
   private isText(x: Expr): boolean {
+    if (x.k === 'attr' && x.obj.k === 'name') {
+      const t = this.facts.types.get(this.cname(this.scope.fn, x.obj.id));
+      const cls = t && isObj(t) ? this.classes.get(t.slice(4)) : undefined;
+      return !!cls && this.facts.types.get(`f${cls.index}_${x.name}`) === 'str';
+    }
     if (x.k === 'str' || x.k === 'fstr') return true;
     if (x.k === 'call') return this.builtin(x.fn) === 'str' || (x.fn.k === 'name' && this.facts.types.get(`ret_${x.fn.id}`) === 'str');
     if (x.k === 'name') return this.facts.types.get(this.cname(this.scope.fn, x.id)) === 'str';
@@ -1890,7 +2189,7 @@ const snapshot = (f: Facts): string =>
 /** Translates MicroPython for the board with MCU architecture `arch` into a sketch that the built-in compiler accepts */
 export function compilePython(source: string, arch: string): PythonResult {
   try {
-    const program = parsePython(source);
+    const program = inherit(parsePython(source));
     const board = pyBoard(arch);
     const facts: Facts = { types: new Map(), lengths: new Map(), needs: new Map(), gives: new Map(), dyn: new Set() };
     for (let pass = 0; pass < 8; pass++) {
@@ -1918,7 +2217,7 @@ export function compilePython(source: string, arch: string): PythonResult {
     // escape: very long 'elif', 'not' or '**' chains overflow the stack
     const error =
       err instanceof PyError
-        ? { line: err.line, col: err.col, message: err.message }
+        ? { line: err.line, col: err.col, message: err.message.replace(/@\w+/g, '') }
         : { line: 1, col: 1, message: 'The program is too deeply nested or too complex to translate' };
     return { ok: false, code: '', errors: [error], warnings: [] };
   }

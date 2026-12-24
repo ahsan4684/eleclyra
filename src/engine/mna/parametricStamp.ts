@@ -561,7 +561,7 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
       const iD = matIdx(nD);
       const iS = matIdx(nS);
       const dId_dVg = ev.reversed ? -ev.gm : ev.gm;
-      const dId_dVd = ev.reversed ? -(ev.gm + ev.gds) : ev.gds;
+      const dId_dVd = ev.reversed ? ev.gm + ev.gds : ev.gds;
       const dId_dVs = ev.reversed ? -ev.gds : -(ev.gm + ev.gds);
       const addJ = (row: number, col: number, g: number) => {
         if (row >= 0 && col >= 0) sys.addMatrix(row, col, g);
@@ -591,7 +591,7 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
       const iC = matIdx(nC);
       const iE = matIdx(nE);
       const dIc_dVg = ev.reversed ? -ev.gm : ev.gm;
-      const dIc_dVc = ev.reversed ? -(ev.gm + ev.gds) : ev.gds;
+      const dIc_dVc = ev.reversed ? ev.gm + ev.gds : ev.gds;
       const dIc_dVe = ev.reversed ? -ev.gds : -(ev.gm + ev.gds);
       const addJ = (row: number, col: number, g: number) => {
         if (row >= 0 && col >= 0) sys.addMatrix(row, col, g);

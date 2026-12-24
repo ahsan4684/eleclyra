@@ -149,33 +149,74 @@ export function drawExtendedComponentSymbol(
 
     case 'ldr':
     case 'thermistor':
-    case 'varistor':
-    case 'tvs_diode': {
+    case 'varistor': {
+      // IEC resistor body with the mark that says what changes it
       ctx.beginPath();
       ctx.moveTo(-40, 0);
-      ctx.lineTo(-22, 0);
-      ctx.moveTo(22, 0);
+      ctx.lineTo(-20, 0);
+      ctx.moveTo(20, 0);
       ctx.lineTo(40, 0);
       ctx.stroke();
       ctx.fillStyle = '#0c1322';
-      ctx.strokeStyle =
-        comp.type === 'ldr'
-          ? '#fbbf24'
-          : comp.type === 'thermistor'
-            ? '#fb7185'
-            : comp.type === 'tvs_diode'
-              ? '#f43f5e'
-              : '#38bdf8';
+      ctx.strokeStyle = overloaded ? '#ef4444' : comp.type === 'ldr' ? '#fbbf24' : comp.type === 'thermistor' ? '#fb7185' : '#38bdf8';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.roundRect(-22, -12, 44, 24, 3);
+      ctx.roundRect(-20, -8, 40, 16, 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = `bold 9px ${MONO}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(def.shortName, 0, 0);
+      ctx.beginPath();
+      if (comp.type === 'ldr') {
+        // two arrows of light falling on it
+        for (const x of [-10, 4]) {
+          ctx.moveTo(x - 9, -23);
+          ctx.lineTo(x, -12);
+          ctx.moveTo(x - 6, -13);
+          ctx.lineTo(x, -12);
+          ctx.lineTo(x - 1, -18);
+        }
+      } else {
+        // slanted stroke with a flat foot
+        ctx.moveTo(-22, 15);
+        ctx.lineTo(-13, 15);
+        ctx.lineTo(15, -15);
+      }
+      ctx.stroke();
+      if (comp.type !== 'ldr') {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = `bold 9px ${MONO}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(comp.type === 'thermistor' ? 't°' : 'U', 22, -14);
+      }
+      return true;
+    }
+
+    case 'tvs_diode': {
+      // two zeners back to back
+      ctx.beginPath();
+      ctx.moveTo(-40, 0);
+      ctx.lineTo(-18, 0);
+      ctx.moveTo(18, 0);
+      ctx.lineTo(40, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#0c1322';
+      ctx.strokeStyle = overloaded ? '#ef4444' : '#f43f5e';
+      ctx.lineWidth = 1.8;
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(s * 18, -11);
+        ctx.lineTo(s * 18, 11);
+        ctx.lineTo(0, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(-5, -15);
+      ctx.lineTo(0, -11);
+      ctx.lineTo(0, 11);
+      ctx.lineTo(5, 15);
+      ctx.stroke();
       return true;
     }
 
@@ -442,7 +483,7 @@ export function drawExtendedComponentSymbol(
       ctx.font = `bold 9.5px ${MONO}`;
       ctx.textAlign = 'center';
       if (comp.props.deviceId === 'ws2812b') {
-        const col = String(comp.props.colorHex ?? '#00f0ff');
+        const col = telemetry?.rgb ?? String(comp.props.colorHex ?? '#00f0ff');
         ctx.fillStyle = col;
         ctx.beginPath();
         ctx.arc(0, -10, 7, 0, Math.PI * 2);

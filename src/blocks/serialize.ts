@@ -5,6 +5,7 @@ import {
   BLOCK_LIMITS,
   cleanText,
   COMPARE_OPS,
+  FUNCTIONS,
   INT_MAX,
   INT_MIN,
   LOGIC_OPS,
@@ -14,6 +15,7 @@ import {
   PIN_PATTERN,
   variableNameProblem,
   type Expr,
+  type FunctionName,
   type Program,
   type Stmt,
   type StmtBody,
@@ -86,7 +88,16 @@ export function parseProgram(text: string): ParseResult {
         case 'analogRead':
           return { kind: e.kind, pin: pin(e.pin) };
         case 'millis':
-          return { kind: 'millis' };
+        case 'micros':
+        case 'serialAvailable':
+        case 'serialRead':
+          return { kind: e.kind };
+        case 'call': {
+          const fn = oneOf(e.fn, Object.keys(FUNCTIONS) as FunctionName[], 'function');
+          const args = e.args;
+          if (!Array.isArray(args) || args.length !== FUNCTIONS[fn]) return fail('Bad function values.');
+          return { kind: 'call', fn, args: args.map((a: unknown) => expr(a, depth + 1)) };
+        }
         case 'math':
           return { kind: 'math', op: oneOf(e.op, MATH_OPS, 'math sign'), left: expr(e.left, depth + 1), right: expr(e.right, depth + 1) };
         case 'compare':
@@ -138,6 +149,14 @@ export function parseProgram(text: string): ParseResult {
           return { kind: 'repeat', count: value(s.count), body: list(s.body, depth + 1) };
         case 'while':
           return { kind: 'while', cond: value(s.cond), body: list(s.body, depth + 1) };
+        case 'for':
+          return { kind: 'for', name: variable(s.name), from: value(s.from), to: value(s.to), body: list(s.body, depth + 1) };
+        case 'break':
+          return { kind: 'break' };
+        case 'tone':
+          return { kind: 'tone', pin: pin(s.pin), freq: value(s.freq), ms: value(s.ms) };
+        case 'noTone':
+          return { kind: 'noTone', pin: pin(s.pin) };
         default:
           return fail('Unknown block type.');
       }

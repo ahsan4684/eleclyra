@@ -1,5 +1,6 @@
 /** Pin choices offered by the editor for a board. */
 import { boardGpio } from '../engine/boardPinouts.ts';
+import { sketchBoard } from '../engine/mcu/sketchMcu.ts';
 
 export interface PinOption {
   value: string;
@@ -31,7 +32,15 @@ function make(digital: PinOption[], analog: PinOption[], extraKnown: string[] = 
 /** `arch` is the MCU architecture id (see engine/mcu/registry); unknown or missing means an Arduino Uno layout. */
 export function boardPins(arch?: string): BoardPins {
   if (arch === 'avr_attiny85') return make(numbered(5), named(['A1', 'A2', 'A3']));
-  if (arch === 'arm_rp2040') return make(numbered(29, 'GP'), named(['A0', 'A1', 'A2']));
+  // GP23 and GP24 are not wired to anything on a Pico
+  if (arch === 'arm_rp2040') return make(numbered(29, 'GP').filter((p) => p.value !== '23' && p.value !== '24'), named(['A0', 'A1', 'A2']));
+  // The bigger AVRs have their own sketch numbering with more than the Uno's pins
+  if (arch === 'avr_mega' || arch === 'avr_atmega2560' || arch === 'avr_atmega32' || arch === 'avr_atmega16') {
+    const { macros, pins: routes } = sketchBoard(arch);
+    const analog = named(Object.keys(macros).filter((k) => /^A\d+$/.test(k)));
+    const count = routes.filter((p) => p.pinId !== 'sda' && p.pinId !== 'scl').length;
+    return make([...numbered(arch.includes('mega2560') || arch === 'avr_mega' ? 54 : count), ...analog], analog);
+  }
   const uno = () => {
     const analog = named(['A0', 'A1', 'A2', 'A3', 'A4', 'A5']);
     return make([...numbered(14), ...analog], analog);

@@ -5,6 +5,7 @@ import { toCsv } from '../../src/analysis/csv.ts';
 import { dcSweep, operatingPoint } from '../../src/analysis/dc.ts';
 import { spectrum } from '../../src/analysis/fft.ts';
 import { decimate, formatSI, parseSI } from '../../src/analysis/plotMath.ts';
+import { toleranceAnalysis } from '../../src/analysis/tolerance.ts';
 import { fftAnalysis } from '../../src/analysis/transient.ts';
 import { getComponentDef, getWorldPinPosition } from '../../src/engine/catalog.ts';
 import type { CircuitDocument, ComponentType, PlacedComponent, PropValue } from '../../src/engine/types.ts';
@@ -268,5 +269,32 @@ describe('formatting and export', () => {
     const kept = decimate(y, (i) => i / 100);
     expect(kept.length).toBeLessThan(420);
     expect(kept).toContain(4321);
+  });
+});
+
+describe('Monte Carlo tolerance', () => {
+  const divider = () =>
+    circuit(
+      [['V1', 'dc_source', { voltage: 10 }], ['R1', 'resistor', { resistance: 1000 }], ['R2', 'resistor', { resistance: 1000 }]],
+      [['V1.pos', 'R1.a'], ['R1.b', 'R2.a'], ['R2.b', 'V1.neg', '0']],
+    );
+
+  it('spreads the divider inside its worst case and repeats with the same seed', () => {
+    const r = toleranceAnalysis({ doc: divider(), percent: 10, runs: 200, seed: 7 });
+    expect(r.resistors).toBe(2);
+    expect(r.runs).toBe(200);
+    const mid = r.nets.find((n) => Math.abs(n.nominal - 5) < 0.01)!;
+    expect(mid.min).toBeGreaterThanOrEqual(4.5 - 1e-6);
+    expect(mid.max).toBeLessThanOrEqual(5.5 + 1e-6);
+    expect(mid.max - mid.min).toBeGreaterThan(0.5);
+    expect(mid.mean).toBeCloseTo(5, 1);
+    expect(mid.stdDev).toBeGreaterThan(0);
+    expect(toleranceAnalysis({ doc: divider(), percent: 10, runs: 200, seed: 7 })).toEqual(r);
+  });
+
+  it('refuses a bad tolerance or a circuit without resistors', () => {
+    expect(() => toleranceAnalysis({ doc: divider(), percent: 0, runs: 10 })).toThrow();
+    const bare = circuit([['V1', 'dc_source', { voltage: 5 }]], [['V1.neg', '0']]);
+    expect(() => toleranceAnalysis({ doc: bare, percent: 5, runs: 10 })).toThrow(/resistor/);
   });
 });

@@ -74,6 +74,10 @@ const TITLES: Record<StmtKind, { title: string; category: Category }> = {
   if: { title: 'If', category: 'Control' },
   repeat: { title: 'Repeat', category: 'Control' },
   while: { title: 'While', category: 'Control' },
+  for: { title: 'Count', category: 'Control' },
+  break: { title: 'Break', category: 'Control' },
+  tone: { title: 'Play tone', category: 'Pins' },
+  noTone: { title: 'Stop tone', category: 'Pins' },
 };
 
 const ICON_BUTTON =
@@ -177,7 +181,7 @@ export default function BlocksEditor({ value, onChange, arch, currentCode, onApp
     if (problem) return setMessage(problem);
     commit(insertAt(withVar, key, index, made.stmt), `Added "${item.label}" to ${slotName(key)}.`);
     const s = made.stmt;
-    if (s.kind === 'if' || s.kind === 'repeat' || s.kind === 'while') {
+    if (s.kind === 'if' || s.kind === 'repeat' || s.kind === 'while' || s.kind === 'for') {
       // The next click goes inside the new block
       setTarget(`${s.id}:${s.kind === 'if' ? 'then' : 'body'}`);
       setSelected(null);
@@ -388,6 +392,30 @@ export default function BlocksEditor({ value, onChange, arch, currentCode, onApp
       case 'if':
       case 'while':
         return <ExprField label="Condition" value={s.cond} ctx={ctx} onChange={(cond) => set({ ...s, cond })} />;
+      case 'tone':
+        return (
+          <>
+            {pinField(s.pin, (pin) => set({ ...s, pin }))}
+            <ExprField label="Pitch" value={s.freq} ctx={ctx} onChange={(freq) => set({ ...s, freq })} />
+            {word('Hz for')}
+            <ExprField label="Duration" value={s.ms} ctx={ctx} onChange={(ms) => set({ ...s, ms })} />
+            {word('ms')}
+          </>
+        );
+      case 'noTone':
+        return pinField(s.pin, (pin) => set({ ...s, pin }));
+      case 'break':
+        return word('leaves the loop around it');
+      case 'for':
+        return (
+          <>
+            {variableField(s.name, (name) => set({ ...s, name }))}
+            {word('from')}
+            <ExprField label="From" value={s.from} ctx={ctx} onChange={(from) => set({ ...s, from })} />
+            {word('to')}
+            <ExprField label="To" value={s.to} ctx={ctx} onChange={(to) => set({ ...s, to })} />
+          </>
+        );
       case 'repeat':
         return (
           <>
@@ -499,7 +527,7 @@ export default function BlocksEditor({ value, onChange, arch, currentCode, onApp
             </button>
           </>
         )}
-        {(s.kind === 'repeat' || s.kind === 'while') && nested('body', 'do', s.body)}
+        {(s.kind === 'repeat' || s.kind === 'while' || s.kind === 'for') && nested('body', 'do', s.body)}
       </div>
     );
   };

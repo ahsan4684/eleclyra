@@ -60,7 +60,7 @@ export function BottomInstrumentsDock() {
   return (
     <section
       aria-label="Virtual Lab Instruments"
-      className={`glass-panel z-10 flex max-h-[40vh] shrink-0 flex-col overflow-hidden rounded-xl border border-cyan-500/25 shadow-[0_8px_32px_rgba(0,0,0,0.65)] transition-[height] duration-150 ${heightClass}`}
+      className={`glass-panel @container z-10 flex max-h-[40vh] shrink-0 flex-col overflow-hidden rounded-xl border border-cyan-500/25 shadow-[0_8px_32px_rgba(0,0,0,0.65)] transition-[height] duration-150 ${heightClass}`}
     >
       {/* Dock Header + ARIA Tablist */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/60 px-2.5">
@@ -68,7 +68,7 @@ export function BottomInstrumentsDock() {
           role="tablist"
           aria-label="Virtual Lab Instruments"
           onKeyDown={handleTabKeyDown}
-          className="flex flex-nowrap items-center gap-1 overflow-x-auto"
+          className="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] @max-xl:[&_svg]:hidden @max-xl:[&_button]:px-1.5 @max-md:[&_button>span+span]:hidden"
         >
           <button
             type="button"

@@ -5,6 +5,7 @@
  * is not enough: the simulator runs one start-up step even when paused). Firmware and Verilog only run inside the CPU
  * and logic emulators; the circuit is still loaded paused.
  */
+import { parseCustomIcFile } from '../engine/customIc/packager.ts';
 import { isMcuComponentType } from '../engine/mcu/registry.ts';
 import type { CustomIcDefinition } from '../engine/customIc/types.ts';
 import type { CircuitDocument, PlacedComponent } from '../engine/types.ts';
@@ -48,8 +49,8 @@ export function summarizeShared(doc: CircuitDocument): SharedSummary {
   };
 }
 
-const DISABLED_SCRIPT = `// Scripts from the shared link were turned off and removed.
-// To get them back, open the link again and tick "Allow the scripts".
+const DISABLED_SCRIPT = `// Scripts from the shared link or imported file were turned off and removed.
+// To get them back, open it again and allow the scripts.
 function onTick(pins, dt, state) {}
 `;
 
@@ -65,7 +66,14 @@ export function disableScripts(doc: CircuitDocument): CircuitDocument {
 }
 
 const fingerprint = (ic: CustomIcDefinition) => {
-  const rest: Partial<CustomIcDefinition> = { ...ic };
+  let normal = ic;
+  try {
+    // a chip fresh from the studio and the same chip read back from a file must compare equal
+    normal = parseCustomIcFile(JSON.stringify(ic));
+  } catch {
+    // compare as it is
+  }
+  const rest: Partial<CustomIcDefinition> = { ...normal };
   delete rest.createdAt;
   delete rest.id;
   return JSON.stringify(rest, (_k, v: unknown) =>
@@ -88,15 +96,19 @@ export function protectLocalIcs(doc: CircuitDocument, library: CustomIcDefinitio
   const renamed = new Map<string, string>();
   const next: Record<string, CustomIcDefinition> = {};
   for (const [key, ic] of incoming) {
-    const mine = local.get(ic.id);
+    // the entry ends up stored under its key, whatever id it claims inside: check the key
+    const mine = local.get(key);
     let id = key;
     if (mine && fingerprint(mine) !== fingerprint(ic)) {
       const stem = key.slice(0, 80);
-      id = `${stem}_shared`;
-      for (let n = 2; taken.has(id); n++) id = `${stem}_shared${n}`;
+      ic.name = `${ic.name} (shared)`;
+      // opening the same circuit again reuses the copy made last time
+      const wanted = fingerprint(ic);
+      const copy = library.find((c) => c.id.startsWith(`${stem}_shared`) && !(c.id in next) && fingerprint(c) === wanted);
+      id = copy?.id ?? `${stem}_shared`;
+      for (let n = 2; !copy && taken.has(id); n++) id = `${stem}_shared${n}`;
       taken.add(id);
       renamed.set(key, id);
-      ic.name = `${ic.name} (shared)`;
     }
     ic.id = id;
     next[id] = ic;

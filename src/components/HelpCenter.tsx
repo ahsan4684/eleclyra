@@ -3,6 +3,7 @@ import { Search, X } from 'lucide-react';
 import { trapTab } from '../help/a11y.ts';
 import { HELP_SECTIONS } from '../help/content.ts';
 import { searchHelp } from '../help/search.ts';
+import { useReturnFocus } from './useReturnFocus';
 
 interface HelpCenterProps {
   initialSectionId?: string;
@@ -16,6 +17,8 @@ export function HelpCenter({ initialSectionId, onClose, onStartTour }: HelpCente
   const [activeId, setActiveId] = useState(initialSectionId ?? HELP_SECTIONS[0]!.id);
   const results = searchHelp(HELP_SECTIONS, query);
   const active = results.find((s) => s.id === activeId) ?? results[0];
+  // Mounted only while open: restores focus to the opener on unmount.
+  useReturnFocus(true);
 
   useEffect(() => {
     if (ref.current && !ref.current.open) ref.current.showModal();
@@ -24,7 +27,7 @@ export function HelpCenter({ initialSectionId, onClose, onStartTour }: HelpCente
   return (
     <dialog
       ref={ref}
-      aria-labelledby="help-title"
+      aria-labelledby="help-title" aria-modal="true"
       onClose={onClose}
       onKeyDown={trapTab}
       className="m-auto h-[min(36rem,90vh)] w-[min(52rem,94vw)] flex-col rounded-xl border border-cyan-500/30 bg-slate-950 p-0 text-slate-100 shadow-2xl open:flex"

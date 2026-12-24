@@ -46,8 +46,8 @@ export type Stmt = { line: number } & (
   | { k: 'if'; cond: Expr; body: Stmt[]; other: Stmt[] }
   | { k: 'while'; cond: Expr; body: Stmt[] }
   | { k: 'for'; target: string; iter: Expr; body: Stmt[] }
-  | { k: 'def'; name: string; params: string[]; body: Stmt[] }
-  | { k: 'class'; name: string; methods: Array<Extract<Stmt, { k: 'def' }>> }
+  | { k: 'def'; name: string; params: string[]; defaults?: Array<Expr | undefined>; body: Stmt[] }
+  | { k: 'class'; name: string; base?: string; methods: Array<Extract<Stmt, { k: 'def' }>> }
   | { k: 'return'; value: Expr | null }
   | { k: 'try'; body: Stmt[]; handlers: Handler[]; other: Stmt[]; final: Stmt[] }
   | { k: 'raise'; type: string | null; message: Expr | null }
@@ -273,24 +273,104 @@ class Parser {
     return out;
   }
 
+  /** Loops that build the lists of comprehensions and slices, placed before the statement that uses them */
+  private pre: Stmt[] = [];
+  private lists = 0;
+
   private statement(): Stmt[] {
+    const outer = this.pre;
+    this.pre = [];
+    const out = this.plainStatement();
+    const [only] = out;
+    // `b = [...]` builds straight into `b`, unless the comprehension reads `b` itself
+    if (only?.k === 'assign' && only.target.k === 'name' && only.value.k === 'name' && only.value.id.startsWith('__c')) {
+      const temp = only.value.id;
+      const name = only.target.id;
+      if (!JSON.stringify(this.pre).includes(`"id":${JSON.stringify(name)}`)) {
+        const retarget = (e: Expr): void => {
+          if (e.k === 'name' && e.id === temp) e.id = name;
+        };
+        for (const s of this.pre) {
+          if (s.k === 'assign') retarget(s.target);
+          if (s.k !== 'for') continue;
+          for (const inner of s.body.flatMap((x) => (x.k === 'if' ? x.body : [x]))) {
+            if (inner.k === 'expr' && inner.value.k === 'call' && inner.value.fn.k === 'attr') retarget(inner.value.fn.obj);
+          }
+        }
+        out.length = 0;
+      }
+    }
+    const all = [...this.pre, ...out];
+    this.pre = outer;
+    return all;
+  }
+
+  /** `[item for name in iter if cond]`: returns the variable that holds the list */
+  private comprehension(line: number, item: Expr, name: string, iter: Expr, cond: Expr | null): Expr {
+    const list = `__c${++this.lists}`;
+    const own = `${name}${list}`;
+    // the loop variable is private to the comprehension
+    const rename = <T>(node: T): T => {
+      if (Array.isArray(node)) return node.map(rename) as T;
+      if (!node || typeof node !== 'object') return node;
+      const copy = Object.fromEntries(Object.entries(node).map(([k, v]) => [k, rename(v)])) as Record<string, unknown>;
+      if (copy.k === 'name' && copy.id === name) copy.id = own;
+      return copy as T;
+    };
+    const target: Expr = { k: 'name', line, id: list };
+    const append: Stmt = { k: 'expr', line, value: { k: 'call', line, fn: { k: 'attr', line, obj: target, name: 'append' }, args: [rename(item)], kw: [] } };
+    const body: Stmt[] = cond ? [{ k: 'if', line, cond: rename(cond), body: [append], other: [] }] : [append];
+    this.pre.push({ k: 'assign', line, target, value: { k: 'list', line, items: [] } }, { k: 'for', line, target: own, iter, body });
+    return target;
+  }
+
+  /** `a[lo:hi:step]` as a new list; the step has to be a constant */
+  private slice(line: number, list: Expr, lo: Expr | null, hi: Expr | null, step: Expr | null): Expr {
+    if (list.k !== 'name' && list.k !== 'attr') this.fail('Only a list variable can be sliced');
+    const literal = step === null ? 1 : step.k === 'int' ? step.v : step.k === 'unary' && step.op === '-' && step.arg.k === 'int' ? -step.arg.v : 0;
+    if (!literal) this.fail('A slice step must be a constant number other than 0');
+    const back = literal < 0;
+    const int = (v: number): Expr => (v < 0 ? { k: 'unary', line, op: '-', arg: { k: 'int', line, v: -v } } : { k: 'int', line, v });
+    const call = (fn: string, args: Expr[]): Expr => ({ k: 'call', line, fn: { k: 'name', line, id: fn }, args, kw: [] });
+    const length = call('len', [list]);
+    const add = (a: Expr, b: Expr): Expr => ({ k: 'bin', line, op: '+', left: a, right: b });
+    const bound = (e: Expr | null, missing: Expr): Expr => {
+      if (!e) return missing;
+      const wrapped: Expr = { k: 'ifexp', line, cond: { k: 'compare', line, first: e, rest: [['<', int(0)]] }, then: add(e, length), other: e };
+      return call('max', [call('min', [wrapped, back ? add(length, int(-1)) : length]), int(back ? -1 : 0)]);
+    };
+    const from = bound(lo, back ? add(length, int(-1)) : int(0));
+    const to = bound(hi, back ? int(-1) : length);
+    const index = `__s${this.lists}`;
+    const at: Expr = { k: 'name', line, id: index };
+    return this.comprehension(line, { k: 'index', line, obj: list, index: at }, index, call('range', [from, to, int(literal)]), null);
+  }
+
+  private plainStatement(): Stmt[] {
     const t = this.peek();
     const line = t.line;
     if (t.kind === 'indent') this.fail('Unexpected indent');
     if (t.kind === 'op' && t.text === '@') this.fail('Decorators are not supported');
     if (this.eat('if')) return [this.ifRest(line)];
     if (this.eat('while')) {
+      const before = this.pre.length;
       const cond = this.expr();
+      if (this.pre.length !== before) this.fail('A comprehension or slice cannot be in a while condition');
       const body = this.block();
       if (this.is('else')) this.fail("'while ... else' is not supported");
       return [{ k: 'while', line, cond, body }];
     }
     if (this.eat('for')) {
-      const target = this.ident();
-      if (this.is(',')) this.fail('Only one loop variable is supported');
+      let target = this.ident();
+      let second: string | undefined;
+      if (this.eat(',')) second = this.ident();
+      if (this.is(',')) this.fail('At most two loop variables are supported');
       this.expect('in');
-      const iter = this.expr();
-      const body = this.block();
+      let iter = this.expr();
+      let body = this.block();
+      if (second !== undefined || (iter.k === 'call' && iter.fn.k === 'name' && iter.fn.id === 'enumerate')) {
+        ({ target, iter, body } = this.pairLoop(line, target, second, iter, body));
+      }
       if (this.is('else')) this.fail("'for ... else' is not supported");
       return [{ k: 'for', line, target, iter, body }];
     }
@@ -300,12 +380,18 @@ class Parser {
       const name = this.ident();
       this.expect('(');
       const params: string[] = [];
+      const defaults: Array<Expr | undefined> = [];
       while (!this.eat(')')) {
         if (this.is('*') || this.is('**')) this.fail('*args and **kwargs are not supported');
         const p = this.ident();
         if (params.includes(p)) this.fail(`Parameter '${p}' is repeated`);
         params.push(p);
-        if (this.is('=')) this.fail('Default parameter values are not supported');
+        if (this.eat('=')) {
+          const value = this.expr();
+          const literal = value.k === 'unary' && value.op === '-' ? value.arg : value;
+          if (!['int', 'float', 'str', 'bool'].includes(literal.k)) this.fail('A default value must be a number, text, True or False');
+          defaults[params.length - 1] = value;
+        } else if (defaults.length) this.fail(`Parameter '${p}' needs a default value too`);
         if (this.is(':')) this.fail('Type annotations are not supported');
         if (!this.eat(',')) {
           this.expect(')');
@@ -313,16 +399,47 @@ class Parser {
         }
       }
       if (this.is('->')) this.fail('Type annotations are not supported');
-      return [{ k: 'def', line, name, params, body: this.block() }];
+      return [{ k: 'def', line, name, params, defaults, body: this.block() }];
     }
     return this.simpleLine();
   }
 
+  /** `for i, x in enumerate(a)`, `zip(a, b)` and `d.items()`, rewritten as one-variable loops */
+  private pairLoop(line: number, first: string, second: string | undefined, iter: Expr, body: Stmt[]): { target: string; iter: Expr; body: Stmt[] } {
+    const name = (id: string): Expr => ({ k: 'name', line, id });
+    const set = (id: string, value: Expr): Stmt => ({ k: 'assign', line, target: name(id), value });
+    const call = (fn: string, args: Expr[]): Expr => ({ k: 'call', line, fn: name(fn), args, kw: [] });
+    const item = (obj: Expr, index: Expr): Expr => ({ k: 'index', line, obj, index });
+    const plain = (e: Expr | undefined): Expr => (e?.k === 'name' || e?.k === 'attr' ? e : this.fail('enumerate(), zip() and items() need a variable here'));
+    if (second !== undefined && iter.k === 'call' && iter.fn.k === 'attr' && iter.fn.name === 'items' && !iter.args.length) {
+      const dict = plain(iter.fn.obj);
+      return { target: first, iter: dict, body: [set(second, item(dict, name(first))), ...body] };
+    }
+    const fn = iter.k === 'call' && iter.fn.k === 'name' ? iter.fn.id : '';
+    if (second !== undefined && iter.k === 'call' && fn === 'enumerate' && iter.args.length >= 1 && iter.args.length <= 2) {
+      const list = plain(iter.args[0]);
+      const index = `__n${line}`;
+      const start = iter.args[1] ?? iter.kw[0]?.[1];
+      const counter: Expr = start ? { k: 'bin', line, op: '+', left: name(index), right: start } : name(index);
+      return { target: index, iter: call('range', [call('len', [list])]), body: [set(first, counter), set(second, item(list, name(index))), ...body] };
+    }
+    if (second !== undefined && iter.k === 'call' && fn === 'zip' && iter.args.length === 2) {
+      const [a, b] = [plain(iter.args[0]), plain(iter.args[1])];
+      const index = `__n${line}`;
+      const shortest = call('min', [call('len', [a]), call('len', [b])]);
+      return { target: index, iter: call('range', [shortest]), body: [set(first, item(a, name(index))), set(second, item(b, name(index))), ...body] };
+    }
+    return this.fail('Two loop variables work with enumerate(), zip() and .items()');
+  }
+
   private classRest(line: number): Stmt {
     const name = this.ident();
-    if (this.eat('(')) {
-      this.eat('object');
-      if (!this.eat(')')) this.fail('Inheritance is not supported');
+    let base: string | undefined;
+    if (this.eat('(') && !this.eat(')')) {
+      base = this.ident();
+      if (this.eat(',')) this.fail('Multiple inheritance is not supported (a class can have one base class)');
+      if (!this.eat(')')) this.fail('The base class must be a plain class name (no keywords or module.Class)');
+      if (base === 'object') base = undefined;
     }
     const methods: Array<Extract<Stmt, { k: 'def' }>> = [];
     for (const s of this.block()) {
@@ -331,7 +448,7 @@ class Parser {
         throw new PyError(s.line, 'A class can only contain methods (set attributes with self.name in __init__)');
       }
     }
-    return { k: 'class', line, name, methods };
+    return { k: 'class', line, name, base, methods };
   }
 
   private tryRest(line: number): Stmt {
@@ -578,11 +695,17 @@ class Parser {
         }
         e = { k: 'call', line: e.line, fn: e, args, kw };
       } else if (this.eat('[')) {
-        if (this.is(':')) this.fail('Slicing is not supported');
-        const index = this.expr();
-        if (this.is(':')) this.fail('Slicing is not supported');
-        this.expect(']');
-        e = { k: 'index', line, obj: e, index };
+        const part = (): Expr | null => (this.is(':') || this.is(']') ? null : this.expr());
+        const first = part();
+        if (this.eat(':')) {
+          const stop = part();
+          const step = this.eat(':') ? part() : null;
+          this.expect(']');
+          e = this.slice(line, e, first, stop, step);
+        } else {
+          this.expect(']');
+          e = { k: 'index', line, obj: e, index: first ?? this.fail('An index is missing') };
+        }
       } else return e;
     }
   }
@@ -615,7 +738,15 @@ class Parser {
       const items: Expr[] = [];
       while (!this.eat(']')) {
         items.push(this.expr());
-        if (this.is('for')) this.fail('List comprehensions are not supported; use [0] * n');
+        if (items.length === 1 && this.eat('for')) {
+          const name = this.ident();
+          this.expect('in');
+          const iter = this.orExpr();
+          const cond = this.eat('if') ? this.orExpr() : null;
+          if (this.is('for')) this.fail('Only one for in a comprehension is supported');
+          this.expect(']');
+          return this.comprehension(line, items[0]!, name, iter, cond);
+        }
         if (!this.eat(',')) {
           this.expect(']');
           break;
@@ -654,7 +785,9 @@ class Parser {
       } else if (c === '{') {
         const end = s.indexOf('}', i + 1);
         if (end < 0) this.fail("'{' in f-string is not closed", t);
-        const code = s.slice(i + 1, end);
+        let code = s.slice(i + 1, end);
+        const places = /:\s*\.([0-7])f$/.exec(code);
+        if (places) code = code.slice(0, places.index);
         if (/[:{]|![^=]|=\s*$/.test(code)) this.fail('Format specifiers in f-strings are not supported', t);
         const toks = lex(code.trim()).map((x) => ({ ...x, line: t.line }));
         const sub = new Parser(toks);
@@ -662,7 +795,7 @@ class Parser {
         if (sub.peek().kind !== 'nl') this.fail(`Cannot read '{${code}}' in f-string`, t);
         if (lit) parts.push(lit);
         lit = '';
-        parts.push(e);
+        parts.push(places ? { k: 'call', line: t.line, fn: { k: 'name', line: t.line, id: '__fixed' }, args: [e, { k: 'int', line: t.line, v: Number(places[1]) }], kw: [] } : e);
         i = end;
       } else lit += c;
     }

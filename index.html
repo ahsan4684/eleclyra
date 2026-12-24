@@ -4,9 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#05080f" />
     <!-- The Content-Security-Policy meta is injected by vite.config.ts (stricter in production). -->
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Eleclyra" />
+    <meta name="application-name" content="Eleclyra" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
     <title>Eleclyra — Free Online Circuit, Arduino &amp; FPGA Simulator</title>
     <meta name="description" content="Free electronics lab in your browser: build and simulate circuits in 2D and 3D, run Arduino and microcontroller code, try Verilog on FPGA boards. No install or sign-up." />
     <link rel="canonical" href="https://ahsan4684.github.io/eleclyra/" />
@@ -16,6 +23,30 @@
     <meta property="og:description" content="Build and simulate circuits in 2D and 3D, run microcontroller code and Verilog, all in your browser." />
     <meta property="og:url" content="https://ahsan4684.github.io/eleclyra/" />
     <meta property="og:image" content="https://ahsan4684.github.io/eleclyra/icon-512.png" />
+    <meta property="og:site_name" content="Eleclyra" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
+    <meta property="og:image:alt" content="Eleclyra logo" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Eleclyra — Free Online Circuit, Arduino &amp; FPGA Simulator" />
+    <meta name="twitter:description" content="Build and simulate circuits in 2D and 3D, run microcontroller code and Verilog, all in your browser." />
+    <meta name="twitter:image" content="https://ahsan4684.github.io/eleclyra/icon-512.png" />
+    <!-- Structured data: a data block, not executed, so the script CSP does not apply -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Eleclyra",
+        "url": "https://ahsan4684.github.io/eleclyra/",
+        "image": "https://ahsan4684.github.io/eleclyra/icon-512.png",
+        "description": "Free online circuit, Arduino and FPGA simulator with 2D schematic and 3D views.",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires JavaScript and a modern web browser",
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+      }
+    </script>
     <style>
       /* Inline critical base to prevent FOUC on dark hardware workbench */
       html, body, #root {
@@ -38,6 +69,7 @@
         <p style="color: #94a3b8">Loading the lab…</p>
       </main>
     </div>
+    <noscript><p style="text-align: center">Eleclyra needs JavaScript to run the circuit simulator.</p></noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

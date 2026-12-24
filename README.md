@@ -59,15 +59,25 @@ Then open the address it prints (usually http://localhost:5173). When you report
 - **More boards and modules** — Arduino Pro Mini, Wemos D1 mini and Raspberry Pi Pico W can be placed and programmed (Wi-Fi and Bluetooth are not simulated). TM1637 4-digit display, SPI SD card, HC-05, MFRC522 RFID and nRF24L01+ modules are in the library with simulated wired protocols; there is no real radio, only a virtual peer.
 - **Real board pinouts** — STM32 Blue/Black Pill, ESP32, ESP8266, Arduino, PIC, 8051, MSP430, Teensy and Pico show every physical header pin in board order, in 2D and 3D. Sketches can use the printed names (`PB12`, `D7`, `IO27`, `P1_0`). Limits are listed in the coverage document.
 - **Beginner-friendly screen** — named drawing tools on the board, one-click basic parts, and a hint line that says what to do next.
-- **828 named catalog parts + parametric E-series variants (`src/catalog/`)**, with coverage and remaining gaps listed in [docs/COMPONENT_COVERAGE.md](docs/COMPONENT_COVERAGE.md) — every part drives its real parameters in the solver and is audited by a 50-step NaN/Infinity simulation:
+- **890 named catalog parts + parametric E-series variants (`src/catalog/`)**, with coverage and remaining gaps listed in [docs/COMPONENT_COVERAGE.md](docs/COMPONENT_COVERAGE.md) — every part drives its real parameters in the solver and is audited by a 50-step NaN/Infinity simulation:
   - *Semiconductors*: 17 rectifier/fast/Schottky/germanium diodes (real Vf), 9 Zeners and 8 shunt voltage references, 18 LEDs incl. white/yellow/orange/**IR 940nm/UV** at their true forward voltages, photodiodes, 36 BJTs (β and power), 19 NMOS + 9 PMOS + depletion FETs (Vth/Kp), JFETs, IGBTs, SCRs, TRIACs, DIACs, bridges, varactors.
-  - *Analog ICs*: 15 op-amps, comparators, instrumentation amps, 555 timers, **32 linear regulators** (78xx, LM1117, AMS1117, MCP1700 … with real dropout), 13 buck + 7 boost converters (real efficiency), charge pumps, digipots, PLLs, oscillators, optocouplers, RS-485/CAN/RS-232 transceivers, USB bridges.
+  - *Analog ICs*: 15 op-amps, comparators, instrumentation amps, 555 timers, **36 linear regulators** (78xx, LM1117, AMS1117, MCP1700 … with real dropout), 13 buck + 7 boost converters (real efficiency), charge pumps, digipots, PLLs, oscillators, optocouplers, RS-485/CAN/RS-232 transceivers, USB bridges.
   - *New behavioral devices with real transfer functions*: LM35 (10 mV/°C), TMP36, TEMT6000 light sensor, Sharp GP2Y0A21 IR ranger (datasheet curve), capacitive soil probe, INA169 current monitor (true current output), LM386 audio amp (Vs/2 bias, gain 20/200, rail clipping), ACS712 20A/30A.
   - *Power & electromechanical*: 30 batteries across 7 chemistries (CR2032 primary lithium with 15 Ω ESR, NiMH, LiFePO₄, Li-ion 18650/21700, LiPo 1S–4S, SLA …) with real discharge curves, 7 solar panels, 10 DC/gear motors (back-EMF constants), 7 steppers, 8 servos, solenoids/electromagnets, **speakers, buzzers and piezo elements** modelled as their real R+L / capacitive loads, relays, switches, fuses (fast, slow-blow, ATO), polyfuses, MCBs, TVS, MOVs, NTC/PTC thermistors, LDRs, trimmers, transformers, ferrite beads.
   - *74xx / 40xx logic*: 42 more gates, flip-flops, counters and multiplexers (HC / LS / CD40 / LVC). One section of each multi-gate package is simulated.
 - **Virtual Lab Instruments (`src/components/`)**:
   - **4-Channel 60fps Oscilloscope**: Real-time waveforms via lock-free shared ring buffers, Time/Div, Volts/Div, edge triggering, and precision delta cursors.
   - **Protocol Logic Analyzer**: Live decoding of UART (8N1 ASCII/Hex), I2C (Start/Address/ACK/Data/Stop), and SPI (MOSI/MISO/CLK/CS) frames plus standard `.vcd` waveform export.
+- **Programming & learning**: Blocks (no typing), Python (a MicroPython subset translated to C), Arduino-style C, and a serial monitor with an input box (type and press Send to feed the program). Debug steps through RV32 sketches. Guided Lessons (More menu) walk from a first LED to code and check your circuit.
+- **Arduino libraries (`src/engine/mcu/libExtra.ts`)**: DHT (DHT11/DHT22), Stepper, OneWire + DallasTemperature, EEPROM, SPI and IRremote are available in the C subset. Each library turns on with its `#include`, and a sketch that declares its own version of a name keeps its own.
+- **MicroPython (`src/python/`)**: classes with one base class (inheritance and `__init__` attributes) and list comprehensions with one `for` and an optional `if`. Multiple inheritance, generator expressions and `module.Class` bases are rejected with a clear message.
+- **AI assistant writes MicroPython**: when the code is Python (or you ask for it), the assistant answers in MicroPython and Apply translates it for the board, the same as the editor.
+- **Verilog system tasks (`src/engine/fpga/verilog.ts`)**: `$display`, `$write`, `$strobe`, `$monitor` (prints when its text changes) and `$readmemh` / `$readmemb` (the data is written in the string, since there are no files).
+- **Monte Carlo tolerance (`src/analysis/tolerance.ts`)**: the Analyze panel's *Tolerance (Monte Carlo)* tab solves the DC point of many builds in which every resistor is randomly off by up to ±its tolerance (up to 2000 runs) and shows the spread of the result.
+- **New sensors and chips**: HC-SR04 ultrasonic ranger, HX711 load-cell amplifier, SHT31 humidity/temperature sensor, VL53L0X time-of-flight ranger, MCP23017 I/O expander and DS1307 real-time clock are in the library. The VL53L0X register file is not modelled.
+- **Circuit checks (Problems button)**: warnings for LEDs without a resistor or reversed, reversed capacitors, I2C buses without pull-ups or with clashing addresses, floating inputs, fighting outputs, missing flyback diodes and pins over their limits.
+- **Breadboard view (More menu)**: see the circuit on a solderless breadboard; *Build from schematic* lays it out for you.
+- **Touch**: pinch to zoom and pan the schematic with two fingers.
 
 ---
 
@@ -106,7 +116,7 @@ flowchart TB
 
 ## Interactive Starter Demos
 
-Open **Demos** in the top toolbar (or press `M`) to switch instantaneously between four verified circuits:
+Open **Demos** in the top toolbar (or press `M`) to switch instantly between 12 featured demos (`FEATURED_DEMOS` in `src/engine/presets.ts`). The four numbered below are described here; the launcher also lists the I2C Sensor Lab, MicroPython Blink, I2C LCD with Wire, Serial Input LED Switch, Python Class Blinkers, Water Level Alarm, FPGA `$display` Ticker and CD4060 Oscillator Blinker:
 
 1. **Arduino/AVR Blinking LED & PWM Motor** (`ATmega328P · avr8js`) — Real `.hex` binary blinking D13 and modulating hardware PWM on D9 into an RC filter + inductive MOSFET motor coil with flyback diode protection.
 2. **FPGA Verilog Binary Counter -> 7-Segment** (`iCE40 Verilog RTL`) — Live synthesized Verilog counter and LUT 7-segment decoder driving a common-cathode display through current-limiting resistors.
@@ -120,7 +130,7 @@ The preset menu also carries three protocol labs (`REAL I2C`, `MIXED I2C`, `1-WI
 ## Quick Start
 
 ### Prerequisites
-- Node.js 18+ and npm
+- Node.js 22+ and npm
 
 ### Run Locally
 ```bash

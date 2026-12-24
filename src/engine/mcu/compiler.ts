@@ -1,6 +1,10 @@
 import type { BoardCompileEnv } from '../boardPinouts.ts';
+import { lowerInterrupts } from './cInterrupts.ts';
+import { lowerStructs } from './cStructs.ts';
+import { activeExtraLibs, type ExtraLib } from './libExtra.ts';
 import { libRuntime } from './libRuntime.ts';
 import { SOFT_RUNTIME } from './softRuntime.ts';
+import { BUILTIN_FN_MACROS, EXTRA_FUNCTIONS, EXTRA_RUNTIME, expandFnMacros, lowerEnums, lowerGrids, parseFormat, type FnMacro } from './cExtras.ts';
 
 export interface CompileError {
   line: number;
@@ -55,7 +59,7 @@ class CompileSyntaxError extends Error {
 
 const MULTI_OPS = [
   '<<=', '>>=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=',
-  '<<', '>>', '<=', '>=', '==', '!=', '&&', '||', '++', '--',
+  '<<', '>>', '<=', '>=', '->', '==', '!=', '&&', '||', '++', '--',
 ];
 
 const BUILTIN_MACROS: Record<string, string> = {
@@ -65,6 +69,12 @@ const BUILTIN_MACROS: Record<string, string> = {
   OUTPUT: '1',
   INPUT_PULLUP: '2',
   LED_BUILTIN: '13',
+  CHANGE: '1',
+  FALLING: '2',
+  RISING: '3',
+  MSBFIRST: '1',
+  LSBFIRST: '0',
+  PI: '3.14159265',
   A0: '14',
   A1: '15',
   A2: '16',
@@ -75,14 +85,33 @@ const BUILTIN_MACROS: Record<string, string> = {
   false: '0',
 };
 
-function preprocess(source: string, board?: BoardCompileEnv): string {
+const TYPE_WORDS = '(?:void|int|long|short|bool|boolean|byte|float|double|char|unsigned|signed|auto|word|String|size_t|u?int(?:8|16|32|64)_t)';
+/** Names added after sketches were already free to use them: a sketch that declares one keeps it */
+const YIELDING_MACROS = ['CHANGE', 'FALLING', 'RISING', 'MSBFIRST', 'LSBFIRST', 'PI'];
+
+function preprocess(source: string, board?: BoardCompileEnv, fnMacros?: Map<string, FnMacro>, libs?: Map<string, ExtraLib>): string {
   const macros = new Map<string, string>(Object.entries({ ...BUILTIN_MACROS, ...(board?.macros ?? {}) }));
+  for (const name of YIELDING_MACROS) {
+    const declared = new RegExp(`\\b${TYPE_WORDS}[\\s*&]+(?:[^;(){}]*,\\s*)?${name}\\b|\\benum\\b[^{;]*\\{[^}]*\\b${name}\\b`);
+    if (declared.test(source)) macros.delete(name);
+  }
+  for (const lib of libs?.values() ?? []) {
+    for (const [name, value] of Object.entries(lib.macros ?? {})) if (!new RegExp(`\\b${TYPE_WORDS}[\\s*&]+${name}\\b`).test(source)) macros.set(name, value);
+  }
+  if (libs?.has('IrReceiver')) source = source.replace(/\bIrReceiver\s*\.\s*decodedIRData\s*\.\s*(command|address|decodedRawData)\b/g, (_, f: string) => `IrReceiver.${f === 'decodedRawData' ? 'raw' : f}()`);
   const lines = source.split(/\r?\n/);
   const outLines: string[] = [];
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (trimmed.startsWith('#define')) {
+      const f = trimmed.match(/^#define\s+([a-zA-Z_]\w*)\(([^)]*)\)\s*(.*)$/);
+      if (f) {
+        const params = f[2]!.split(',').map((p) => p.trim()).filter(Boolean);
+        fnMacros?.set(f[1]!, { params, body: tokenize(f[3]!).slice(0, -1) });
+        outLines.push('');
+        continue;
+      }
       const m = trimmed.match(/^#define\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+(.+)$/);
       if (m) {
         let val = m[2]!.replace(/\/\/.*$/, '').trim();
@@ -370,7 +399,8 @@ type Expr =
 
 /** A global `Servo s;` or `LiquidCrystal_I2C lcd(addr, cols, rows);` */
 interface LibObject {
-  cls: 'Servo' | 'LiquidCrystal_I2C';
+  /** 'Servo', 'LiquidCrystal_I2C' or a class of libExtra.ts */
+  cls: string;
   index: number;
   args: Expr[];
 }
@@ -442,6 +472,9 @@ class CParser {
   private tokens: Token[];
   public globals: GlobalDecl[] = [];
   public functions: FuncDecl[] = [];
+  definesFunction(name: string): boolean {
+    return this.functions.some((f) => f.name === name);
+  }
   public stringLiterals: Array<{ label: string; raw: string }> = [];
   private strCounter = 0;
   private strPrefix: string;
@@ -691,9 +724,13 @@ class CParser {
   }
 
   private objects = new Map<string, LibObject>();
+  private defaults = new Map<string, Expr>();
+
+  /** Libraries of libExtra.ts the sketch switched on */
+  libs = new Map<string, ExtraLib>();
 
   private parseObjects(): void {
-    const cls = this.next().text as LibObject['cls'];
+    const cls = this.next().text;
     do {
       const name = this.expectIdent();
       const args: Expr[] = [];
@@ -704,6 +741,27 @@ class CParser {
         this.expect(')');
         if (args.length !== 3) throw new CompileSyntaxError(name.line, name.col, `${cls} expects (address, columns, rows)`);
       }
+      const lib = this.libs.get(cls);
+      if (lib?.ctor) {
+        this.expect('(');
+        if (cls === 'DallasTemperature') {
+          this.expect('&');
+          const bus = this.objects.get(this.expectIdent().text);
+          if (bus?.cls !== 'OneWire') throw new CompileSyntaxError(name.line, name.col, `${cls} expects (&oneWire)`);
+          args.push(...bus.args);
+        } else {
+          do {
+            // Adafruit_SSD1306(128, 64, &Wire, -1): the bus object has no value
+            if (this.match('&')) { this.expectIdent(); args.push({ kind: 'num', value: 0, type: INT }); }
+            else args.push(this.parseExpr());
+          }
+          while (this.match(','));
+        }
+        this.expect(')');
+        if (!lib.ctor.includes(args.length)) throw new CompileSyntaxError(name.line, name.col, `Wrong number of arguments for ${cls}`);
+        // a two-wire stepper has no third and fourth pin
+        if (cls === 'Stepper' && args.length === 3) args.push({ kind: 'num', value: -1, type: INT }, { kind: 'num', value: -1, type: INT });
+      }
       const index = [...this.objects.values()].filter((o) => o.cls === cls).length;
       if (index >= 16) throw new CompileSyntaxError(name.line, name.col, `More than 16 ${cls} objects are not supported`);
       this.objects.set(name.text, { cls, index, args });
@@ -713,7 +771,7 @@ class CParser {
 
   parseProgram(): void {
     while (this.peek().kind !== 'eof') {
-      if (LIB_CLASSES.has(this.peek().text) && this.peek(1).kind === 'ident') {
+      if ((LIB_CLASSES.has(this.peek().text) || this.libs.get(this.peek().text)?.ctor) && this.peek(1).kind === 'ident') {
         this.parseObjects();
         continue;
       }
@@ -745,7 +803,9 @@ class CParser {
               type.ptr++;
               if (type.base === 'String') throw new CompileSyntaxError(nameTok.line, nameTok.col, 'Arrays of String are not supported');
             }
-            params.push({ name: pName, type, isArray: false, isConst: p.isConst, size: 1 });
+            const init = this.match('=') ? this.parseExpr() : this.defaults.get(`${nameTok.text}:${params.length}`);
+            if (init) this.defaults.set(`${nameTok.text}:${params.length}`, init);
+            params.push({ name: pName, type, isArray: false, isConst: p.isConst, size: 1, init });
             if (this.match(',')) continue;
             this.expect(')');
             break;
@@ -773,6 +833,31 @@ class CParser {
         this.expect(';');
       }
     }
+  }
+
+  /** `for (int v : array)`; `&v` is accepted but does not write back */
+  private parseRangeFor(t: Token): Stmt {
+    const words: string[] = [];
+    while (this.peek(1).text !== ':') words.push(this.next().text);
+    const name = this.expectIdent().text;
+    this.expect(':');
+    const array = this.expectIdent().text;
+    this.expect(')');
+    const type: CType = words.includes('float') ? FLOAT : words.includes('char') ? { base: 'char', ptr: 0 } : INT;
+    const i = `__i${t.line}_${t.col}`;
+    const v = (n: string): Expr => ({ kind: 'var', name: n });
+    const size = (arg: Expr): Expr => ({ kind: 'call', name: 'sizeof', args: [arg], line: t.line, col: t.col });
+    const zero: Expr = { kind: 'num', value: 0, type: INT };
+    const scalar = { isArray: false, isConst: false, size: 1 };
+    const item: Stmt = { kind: 'varDecl', decl: { name, type, ...scalar, init: { kind: 'index', name: array, index: v(i) } } };
+    const body = this.parseStmt();
+    return {
+      kind: 'for',
+      init: { kind: 'varDecl', decl: { name: i, type: INT, ...scalar, init: zero } },
+      cond: { kind: 'binary', op: '<', left: v(i), right: { kind: 'binary', op: '/', left: size(v(array)), right: size({ kind: 'index', name: array, index: zero }) } },
+      step: { kind: 'unary', op: '++', arg: v(i), postfix: true },
+      body: { kind: 'block', stmts: [item, body] },
+    };
   }
 
   private parseBlock(): Stmt {
@@ -857,6 +942,9 @@ class CParser {
     if (t.text === 'for') {
       this.next();
       this.expect('(');
+      let k = 0;
+      while (this.peek(k).text !== ':' && ![';', ')', '(', '=', '?', ''].includes(this.peek(k).text)) k++;
+      if (this.peek(k).text === ':') return this.parseRangeFor(t);
       let init: Stmt | null = null;
       if (!this.match(';')) {
         if (this.isTypeStart()) {
@@ -1099,12 +1187,23 @@ class CParser {
         expr = { kind: 'unary', op, arg: expr, postfix: true };
       } else if (this.peek().text === '.') {
         const dot = this.next();
-        if (this.expectIdent().text !== 'length') {
-          throw new CompileSyntaxError(dot.line, dot.col, 'Only .length() is supported on a String');
+        const method = this.expectIdent().text;
+        if (method !== 'length' && !Object.hasOwn(EXTRA_FUNCTIONS, `.${method}`)) {
+          throw new CompileSyntaxError(dot.line, dot.col, `'.${method}()' is not supported on a String`);
         }
         this.expect('(');
-        this.expect(')');
-        expr = { kind: 'length', arg: expr };
+        if (method === 'length') {
+          this.expect(')');
+          expr = { kind: 'length', arg: expr };
+          continue;
+        }
+        const args: Expr[] = [expr];
+        if (!this.match(')')) {
+          do args.push(this.parseExpr());
+          while (this.match(','));
+          this.expect(')');
+        }
+        expr = { kind: 'call', name: `.${method}`, args, line: dot.line, col: dot.col };
       } else {
         break;
       }
@@ -1151,14 +1250,15 @@ class CParser {
         const method = this.expectIdent().text;
         name = `Serial.${method}`;
       }
-      if (LIB_CLASSES.has(name) && this.peek().kind === 'ident') {
+      if ((LIB_CLASSES.has(name) || this.libs.get(name)?.ctor) && this.peek().kind === 'ident') {
         throw new CompileSyntaxError(t.line, t.col, `${name} objects must be declared globally`);
       }
       const obj = this.objects.get(name);
-      if ((obj || name === 'Wire') && this.match('.')) {
-        const cls = obj?.cls ?? 'Wire';
+      const ready = this.libs.has(name) && !this.libs.get(name)!.ctor;
+      if ((obj || ready || name === 'Wire') && this.match('.')) {
+        const cls = obj?.cls ?? name;
         const method = this.expectIdent().text;
-        if (!Object.hasOwn(LIB_METHODS[cls]!, method)) {
+        if (!Object.hasOwn(this.libs.get(cls)?.methods ?? LIB_METHODS[cls]!, method)) {
           throw new CompileSyntaxError(t.line, t.col, `'${cls}.${method}()' is not supported`);
         }
         this.expect('(');
@@ -1170,8 +1270,24 @@ class CParser {
         }
         return { kind: 'call', name: `${cls}.${method}`, args, line: t.line, col: t.col, obj };
       }
+      if (name === 'sizeof' && this.peek().text === '(' && TYPE_KEYWORDS.has(this.peek(1).text)) {
+        this.next();
+        const { type } = this.parseType();
+        this.expect(')');
+        return { kind: 'num', value: elemSize(type), type: INT };
+      }
       if (this.match('(')) {
         const args: Expr[] = [];
+        if (name === 'sizeof') {
+          // a global array is folded here so it can size another global
+          const inner = this.parseExpr();
+          this.expect(')');
+          const g = inner.kind === 'var' ? this.globals.find((x) => x.name === inner.name) : undefined;
+          const first = inner.kind === 'index' ? this.globals.find((x) => x.name === inner.name) : undefined;
+          if (g) return { kind: 'num', value: g.size * elemSize(g.type), type: INT };
+          if (first) return { kind: 'num', value: elemSize(first.type), type: INT };
+          return { kind: 'call', name, args: [inner], line: t.line, col: t.col };
+        }
         if (!this.match(')')) {
           while (this.peek().kind !== 'eof') {
             args.push(this.parseExpr());
@@ -1227,6 +1343,7 @@ const BUILTINS: Record<string, number> = {
   __rx_avail: 0,
   __rx_peek: 0,
   __rx_take: 0,
+  __np_latch: 4,
 };
 
 /** Serial input methods (Serial.x -> __serial_x in libRuntime): argument count */
@@ -1259,6 +1376,14 @@ class CodeGenerator {
   /** True while the runtime itself is being generated (no debugger information) */
   private inRuntime = false;
   private usesLib = false;
+  private usesExtra = false;
+  /** Libraries of libExtra.ts the sketch switched on */
+  libs = new Map<string, ExtraLib>();
+  /** Board pins SPI runs on: MOSI, MISO, SCK */
+  spiPins: [number, number, number] = [11, 12, 13];
+  private formatStrings: Array<{ label: string; raw: string }> = [];
+  /** The sketch calls tone() with a duration, so delay() has to stop it */
+  toneDelay = false;
   /** Board pins Wire runs on (Uno A4/A5 unless the board says otherwise) */
   i2cPins: [number, number] = [18, 19];
   /** Lowest frame offset handed out: locals first, then String temporaries of the current statement */
@@ -1356,9 +1481,15 @@ class CodeGenerator {
 
   /** a0 = 0 when `expr` is false */
   private genCond(expr: Expr, locals: Scope): void {
+    this.pollInterrupts();
     const t = this.genValue(expr, locals);
     if (isObject(t)) throw this.fail('A String cannot be used as a condition');
     if (isFloatType(t)) this.emit('  slli a0, a0, 1');
+  }
+
+  /** Looks for attachInterrupt() edges; not from inside the dispatcher itself */
+  private pollInterrupts(): void {
+    if (!this.inRuntime && this.funcs.has('__irq_poll') && !this.fn?.name.startsWith('__')) this.emit('  call fn___irq_poll');
   }
 
   /** Reserves a String buffer in the frame for the current statement */
@@ -1422,7 +1553,7 @@ class CodeGenerator {
     for (const fn of program.functions) {
       this.genFunction(fn);
     }
-    const userStrings = program.stringLiterals;
+    const userStrings = [...program.stringLiterals, ...this.formatStrings];
     const stringReturns = program.functions.filter((f) => isObject(f.ret)).map((f) => f.name);
 
     this.emitRuntimeLibrary();
@@ -1430,7 +1561,7 @@ class CodeGenerator {
     let libGlobals: GlobalDecl[] = [];
     const strings = [...userStrings];
     if (this.needsRuntime) {
-      const extra = this.usesLib ? libRuntime(...this.i2cPins) : '';
+      const extra = (this.usesLib ? libRuntime(...this.i2cPins) + [...this.libs.values()].map((l) => l.runtime(this.spiPins)).join('') : '') + (this.usesExtra ? EXTRA_RUNTIME : '');
       const lib = new CParser(tokenize(SOFT_RUNTIME + extra), '_rtstr_');
       lib.parseProgram();
       this.inRuntime = true;
@@ -1595,6 +1726,7 @@ class CodeGenerator {
     if (stmt.line !== undefined) this.line = stmt.line;
     if (stmt.line !== undefined && !emitsNothing && !this.inRuntime) this.emit(`;@L ${stmt.line}`);
     this.tempOff = this.localsLow;
+    if (!emitsNothing && stmt.kind !== 'block') this.pollInterrupts();
     switch (stmt.kind) {
       case 'block': {
         const scope = stmt.noScope ? locals : new Map(locals);
@@ -1799,6 +1931,7 @@ class CodeGenerator {
 
   private elementType(name: string, locals: Scope): CType {
     const t = this.slotType(this.lookup(name, locals));
+    if (isObject(t)) return { base: 'char', ptr: 0 };
     if (t.ptr === 0) throw this.fail(`'${name}' is not an array`);
     return { base: t.base, ptr: t.ptr - 1 };
   }
@@ -1855,6 +1988,17 @@ class CodeGenerator {
       case 'call': {
         const fn = this.funcs.get(expr.name);
         if (fn) return fn.ret;
+        const extra = Object.hasOwn(EXTRA_FUNCTIONS, expr.name) ? EXTRA_FUNCTIONS[expr.name]! : undefined;
+        if (extra) {
+          const ret = (extra.find((f) => f.args.length === expr.args.length) ?? extra[0]!).ret;
+          return ret === 'String' ? STRING : ret === 'float' ? FLOAT : ret === 'char' ? { base: 'char', ptr: 0 } : ret === 'uint' ? UINT : ret === 'void' ? { base: 'void', ptr: 0 } : INT;
+        }
+        const [libName, libMethod] = expr.name.split('.') as [string, string?];
+        const spec = libMethod ? this.libs.get(libName)?.methods[libMethod] : undefined;
+        // EEPROM.get() stores raw bytes: the value has the type of the variable it fills
+        if (expr.name === 'EEPROM.__raw') return this.typeOf(expr.args[2]!, locals);
+        if (spec) return spec.ret === 'float' ? FLOAT : spec.ret === 'uint' ? UINT : spec.ret === 'void' ? { base: 'void', ptr: 0 } : INT;
+        if (expr.name === 'sizeof') return INT;
         if (expr.name === 'String') return STRING;
         if (['abs', 'min', 'max', 'constrain'].includes(expr.name) && expr.args.some((a) => isFloatType(this.typeOf(a, locals)))) {
           return FLOAT;
@@ -2223,6 +2367,16 @@ class CodeGenerator {
     };
     const fn = this.funcs.get(name);
 
+    if (!fn && name === 'sizeof') {
+      arity(1);
+      const arg = expr.args[0]!;
+      const slot = arg.kind === 'var' ? this.lookup(arg.name, locals) : null;
+      const bytes = slot ? slot.size * (isObject(slot.type) ? 1 : elemSize(slot.type)) : elemSize(this.typeOf(arg, locals));
+      this.emit(`  li a0, ${bytes}`);
+      return;
+    }
+    if (!fn && this.genExtra(expr, locals)) return;
+
     // Non-local jumps for try/except: the buffer is an int array, three words per handler
     if (!fn && (name === '__setjmp' || name === '__longjmp')) {
       arity(2);
@@ -2246,10 +2400,10 @@ class CodeGenerator {
     }
     if (!fn && (name === 'Serial.print' || name === 'Serial.println')) {
       const newline = name === 'Serial.println';
-      if (n > 1) throw fail(`${name} with a format argument is not supported`);
-      arity(newline ? 0 : 1, 1);
+      arity(newline ? 0 : 1, 2);
       const value = expr.args[0];
-      if (value) {
+      if (n === 2) this.genFormatted(value!, expr.args[1]!, locals);
+      else if (value) {
         const t = this.genValue(value, locals);
         if (isFloatType(t)) {
           this.rt('__f_print');
@@ -2266,6 +2420,17 @@ class CodeGenerator {
       }
       if (newline) {
         this.emit('  li a0, 10');
+        this.emit('  li t0, 0x40000088');
+        this.emit('  sw a0, 0(t0)');
+      }
+      return;
+    }
+
+    if (!fn && name === 'Serial.write') {
+      arity(1);
+      const t = this.genValue(expr.args[0]!, locals);
+      if (isObject(t) || isStringType(t)) this.emit('  call _rt_uart_print_str');
+      else {
         this.emit('  li t0, 0x40000088');
         this.emit('  sw a0, 0(t0)');
       }
@@ -2300,6 +2465,11 @@ class CodeGenerator {
     }
 
     const [cls, method] = name.split('.') as [string, string?];
+    const extraLib = this.libs.get(cls);
+    if (method && extraLib) {
+      this.genExtraLibCall(extraLib, method, expr, locals);
+      return;
+    }
     if (method && Object.hasOwn(LIB_METHODS, cls)) {
       arity(...LIB_METHODS[cls]![method]!);
       this.genLibCall(cls, method, expr, locals);
@@ -2307,10 +2477,13 @@ class CodeGenerator {
     }
 
     if (!fn && !Object.hasOwn(BUILTINS, name)) throw fail(`Unknown function '${name}'`);
-    arity(fn ? fn.params.length : BUILTINS[name]!);
+    const given = expr.args.length;
+    const args = fn ? [...expr.args, ...fn.params.slice(given).flatMap((p) => (p.init ? [p.init] : []))] : expr.args;
+    if (fn && args.length !== fn.params.length) arity(fn.params.length);
+    if (!fn) arity(BUILTINS[name]!);
 
     const float = !fn && isFloatType(this.typeOf(expr, locals));
-    expr.args.forEach((arg, i) => {
+    args.forEach((arg, i) => {
       const param = fn?.params[i];
       if (param) this.genConverted(arg, param.type, locals);
       else {
@@ -2321,8 +2494,9 @@ class CodeGenerator {
       }
       this.push();
     });
-    for (let i = n - 1; i >= 0; i--) this.pop(`a${i}`);
+    for (let i = args.length - 1; i >= 0; i--) this.pop(`a${i}`);
     if (float) return this.rt(`__f_${name}`);
+    if (!fn && name === 'delay' && this.toneDelay && !this.inRuntime) return this.rt('__tone_delay');
     this.emit(`  call ${fn ? `${this.inRuntime ? '_rt_' : 'fn_'}${name}` : `_rt_${name}`}`);
     if (fn && isObject(fn.ret)) {
       // the next call of the same function overwrites its return buffer
@@ -2332,6 +2506,115 @@ class CodeGenerator {
       this.rt('__s_copy');
       this.emit(`  addi a0, s0, ${off}`);
     }
+  }
+
+  /** Calls a helper of EXTRA_RUNTIME (or sprintf and friends); false when `expr` is not one */
+  private genExtra(expr: Expr & { kind: 'call' }, locals: Scope): boolean {
+    const name = expr.name;
+    const fail = (message: string) => new CompileSyntaxError(expr.line, expr.col, message);
+    if (name === 'sprintf' || name === 'snprintf') {
+      const at = name === 'sprintf' ? 1 : 2;
+      if (expr.args.length <= at) throw fail(`'${name}' needs a buffer and a format`);
+      this.genFormat(expr.args[0]!, expr.args.slice(at), locals, expr);
+      return true;
+    }
+    if (name === 'Serial.printf') {
+      const off = this.newTemp();
+      this.emit(`  addi a0, s0, ${off}`);
+      this.emit('  sb zero, 0(a0)');
+      const label = `__p${off}`;
+      locals.set(label, { type: { base: 'char', ptr: 0 }, isArray: true, isConst: false, size: STRING_BYTES, offset: off });
+      this.genFormat({ kind: 'var', name: label }, expr.args, locals, expr);
+      this.emit(`  addi a0, s0, ${off}`);
+      this.emit('  call _rt_uart_print_str');
+      locals.delete(label);
+      return true;
+    }
+    if (!Object.hasOwn(EXTRA_FUNCTIONS, name)) return false;
+    const forms = EXTRA_FUNCTIONS[name]!;
+    const form = forms.find((f) => f.args.length === expr.args.length);
+    if (!form) throw fail(`'${name}' has the wrong number of arguments`);
+    this.callExtra(form.fn, form.args, expr.args, locals, fail);
+    if (form.ret === 'String') {
+      const off = this.newTemp();
+      this.emit('  mv a1, a0');
+      this.emit(`  addi a0, s0, ${off}`);
+      this.rt('__s_copy');
+      this.emit(`  addi a0, s0, ${off}`);
+    }
+    return true;
+  }
+
+  private callExtra(fn: string, kinds: string, args: Expr[], locals: Scope, fail: (m: string) => Error): void {
+    // __s_cat and __s_len live in the soft runtime itself
+    if (!fn.startsWith('__s_')) this.usesExtra = true;
+    args.forEach((arg, i) => {
+      const t = this.genValue(arg, locals);
+      const text = isObject(t) || t.ptr > 0;
+      if (kinds[i] === 's') {
+        if (!text) throw fail('Text expected here');
+      } else {
+        if (text) throw fail('A number expected here, not text');
+        if (kinds[i] === 'f') this.convert(t, FLOAT);
+        else if (isFloatType(t)) this.convert(t, INT);
+      }
+      this.push();
+    });
+    for (let i = args.length - 1; i >= 0; i--) this.pop(`a${i}`);
+    this.rt(fn);
+  }
+
+  /** printf-style: appends to `buffer` (emptied first), one helper call per part of the constant format */
+  private genFormat(buffer: Expr, args: Expr[], locals: Scope, expr: Expr & { kind: 'call' }): void {
+    const fail = (message: string) => new CompileSyntaxError(expr.line, expr.col, message);
+    const [format, ...values] = args;
+    const parts = format?.kind === 'str' ? parseFormat(format.raw) : null;
+    if (!parts) throw fail('The format must be a text constant using %d %u %x %X %c %s %f');
+    if (parts.filter((p) => 'spec' in p).length !== values.length) throw fail('The format and the number of values differ');
+    const num = (value: number): Expr => ({ kind: 'num', value, type: INT });
+    this.genValue(buffer, locals);
+    this.emit('  sb zero, 0(a0)');
+    let next = 0;
+    for (const part of parts) {
+      if ('text' in part) {
+        const label = `_fmt_${this.formatStrings.length}`;
+        this.formatStrings.push({ label, raw: `"${part.text}"` });
+        this.callExtra('__s_cat', 'ss', [buffer, { kind: 'str', label, raw: `"${part.text}"` }], locals, fail);
+        continue;
+      }
+      const value = values[next++]!;
+      const zero = num(part.zero ? 1 : 0);
+      const width = num(part.width);
+      if (part.spec === 's') this.callExtra('__fmt_str', 'ssi', [buffer, value, width], locals, fail);
+      else if (part.spec === 'c') this.callExtra('__fmt_char', 'si', [buffer, value], locals, fail);
+      else if (part.spec === 'f') this.callExtra('__fmt_float', 'sfiii', [buffer, value, num(part.precision ?? 6), width, zero], locals, fail);
+      else if (part.spec === 'd' || part.spec === 'i') this.callExtra('__fmt_int', 'siii', [buffer, value, width, zero], locals, fail);
+      else {
+        const base = part.spec === 'u' ? 10 : part.spec === 'o' ? 8 : part.spec === 'b' ? 2 : 16;
+        this.callExtra('__fmt_base', 'siiiii', [buffer, value, num(base), width, zero, num(part.spec === 'X' ? 1 : 0)], locals, fail);
+      }
+    }
+  }
+
+  /** `Serial.print(value, format)`: a base for integers, decimal places for floats */
+  private genFormatted(value: Expr, format: Expr, locals: Scope): void {
+    const fail = (message: string) => this.fail(message);
+    const off = this.newTemp();
+    this.emit(`  addi a0, s0, ${off}`);
+    this.emit('  sb zero, 0(a0)');
+    const label = `__p${off}`;
+    locals.set(label, { type: { base: 'char', ptr: 0 }, isArray: true, isConst: false, size: STRING_BYTES, offset: off });
+    const buffer: Expr = { kind: 'var', name: label };
+    const num = (v: number): Expr => ({ kind: 'num', value: v, type: INT });
+    const t = this.typeOf(value, locals);
+    const names = { HEX: 16, DEC: 10, OCT: 8, BIN: 2 } as const;
+    const fmt = format.kind === 'var' && Object.hasOwn(names, format.name) ? num(names[format.name as keyof typeof names]) : format;
+    if (isFloatType(t)) this.callExtra('__fmt_float', 'sfiii', [buffer, value, fmt, num(0), num(0)], locals, fail);
+    else if (fmt.kind === 'num' && fmt.value === 10) this.callExtra('__fmt_int', 'siii', [buffer, value, num(0), num(0)], locals, fail);
+    else this.callExtra('__fmt_base', 'siiiii', [buffer, value, fmt, num(0), num(0), num(1)], locals, fail);
+    this.emit(`  addi a0, s0, ${off}`);
+    this.emit('  call _rt_uart_print_str');
+    locals.delete(label);
   }
 
   private genLibCall(cls: string, method: string, expr: Expr & { kind: 'call' }, locals: Scope): void {
@@ -2362,6 +2645,68 @@ class CodeGenerator {
     });
     for (let i = args.length - 1; i >= 0; i--) this.pop(`a${i}`);
     this.rt(fn);
+  }
+
+  private genExtraLibCall(lib: ExtraLib, method: string, expr: Expr & { kind: 'call' }, locals: Scope): void {
+    const fail = (message: string) => new CompileSyntaxError(expr.line, expr.col, message);
+    const num = (value: number): Expr => ({ kind: 'num', value, type: INT });
+    const raw = method === '__raw';
+    const spec = raw ? { fn: '__ee_load', min: 3, max: 3 } : lib.methods[method]!;
+    const given = expr.args.length;
+    if (given < spec.min || given > spec.max) throw fail(`'${lib.name}.${method}()' has the wrong number of arguments`);
+    this.usesLib = true;
+    if ('ignore' in spec && spec.ignore) return;
+    let user: Expr[] = [...expr.args, ...(('defaults' in spec && spec.defaults) || []).slice(given - spec.min).map(num)];
+    if (lib.name === 'EEPROM' && (method === 'get' || method === 'put')) {
+      const value = user[1]!;
+      const t = this.typeOf(value, locals);
+      if (isObject(t) || t.ptr > 0) throw fail(`EEPROM.${method}() works on single numbers only`);
+      const size = num(elemSize(t));
+      if (method === 'put') user = [user[0]!, value, size];
+      else {
+        if (value.kind !== 'var' && value.kind !== 'index') throw fail('EEPROM.get() needs a variable');
+        const call: Expr = { kind: 'call', name: 'EEPROM.__raw', args: [user[0]!, size, value], line: expr.line, col: expr.col };
+        const target = value.kind === 'var' ? { name: value.name } : { name: value.name, index: value.index };
+        this.genValue({ kind: 'assign', op: '=', target, value: call }, locals);
+        return;
+      }
+    }
+    if (raw) user = user.slice(0, 2);
+    const obj = expr.obj;
+    if (lib.name === 'Adafruit_SSD1306' && (method === 'print' || method === 'println')) {
+      const index = num(obj!.index);
+      if (expr.args.length) {
+        this.genValue(index, locals);
+        this.push();
+        this.genTempString(expr.args, locals);
+        this.push();
+        this.pop('a1');
+        this.pop('a0');
+        this.rt('__oled_print');
+      }
+      if (method === 'println') {
+        this.genValue(index, locals);
+        this.push();
+        this.genValue(num(10), locals);
+        this.push();
+        this.pop('a1');
+        this.pop('a0');
+        this.rt('__oled_write');
+      }
+      return;
+    }
+    // Stepper keeps state per object; the other libraries only need the constructor's pins
+    const own = lib.indexed === undefined ? (obj?.args ?? []) : [num(obj!.index), ...obj!.args.slice(0, lib.indexed)];
+    const args = [...(lib.name === 'Stepper' ? [num(obj!.index)] : []), ...own, ...user];
+    args.forEach((arg, i) => {
+      const t = this.genValue(arg, locals);
+      if (isObject(t)) throw fail(`'${lib.name}.${method}()' does not take a String`);
+      const bits = method === 'put' && i === 1;
+      if (isFloatType(t) && !bits) this.convert(t, INT);
+      this.push();
+    });
+    for (let i = args.length - 1; i >= 0; i--) this.pop(`a${i}`);
+    this.rt(spec.fn);
   }
 
   private emitRuntimeLibrary(): void {
@@ -2557,6 +2902,16 @@ _rt___rx_take:
   sw t1, 4(t0)
   ret
 
+_rt___np_latch:
+  slli a3, a3, 2
+  add a2, a2, a3
+  slli a0, a0, 3
+  li t0, 0x400003c0
+  add t0, t0, a0
+  sw a2, 4(t0)
+  sw a1, 0(t0)
+  ret
+
 _rt___servo_us:
   slli a0, a0, 2
   li t0, 0x40000380
@@ -2606,13 +2961,33 @@ _abs_ok:
 
 export function compileArduinoCToRv32(source: string, board?: BoardCompileEnv): CompileResult {
   try {
-    const pre = preprocess(source, board);
-    const tokens = tokenize(pre);
+    const fnMacros = new Map<string, FnMacro>();
+    const libs = activeExtraLibs(source, TYPE_WORDS);
+    // DallasTemperature drives the bus with the OneWire routines
+    if (libs.has('DallasTemperature') && !libs.has('OneWire')) libs.delete('DallasTemperature');
+    const pre = preprocess(source, board, fnMacros, libs);
+    if (libs.has('DHT') && !/\bisnan\b\s*\([^)]*\)\s*\{|#\s*define\s+isnan\b/.test(source)) {
+      fnMacros.set('isnan', { params: ['x'], body: tokenize('((x) != (x))').slice(0, -1) });
+    }
+    for (const [name, [params, body]] of Object.entries(BUILTIN_FN_MACROS)) {
+      // a sketch that defines its own function or macro of that name keeps it
+      if (fnMacros.has(name) || new RegExp(`\\b${TYPE_WORDS}[\\s*&]+${name}\\s*\\(`).test(pre)) continue;
+      fnMacros.set(name, { params, body: tokenize(body).slice(0, -1) });
+    }
+    const structFail = (at: { line: number; col: number }, message: string): never => {
+      throw new CompileSyntaxError(at.line, at.col, message);
+    };
+    const lowered = lowerStructs(lowerEnums(expandFnMacros(tokenize(pre), fnMacros)), structFail);
+    const tokens = lowerGrids(lowerInterrupts(lowered, tokenize));
     const parser = new CParser(tokens);
+    parser.libs = libs;
     parser.parseProgram();
     const gen = new CodeGenerator();
+    gen.libs = libs;
     const macros: Record<string, string> = board?.macros ?? {};
     if (macros.__SDA && macros.__SCL) gen.i2cPins = [Number(macros.__SDA), Number(macros.__SCL)];
+    if (macros.MOSI && macros.MISO && macros.SCK) gen.spiPins = [Number(macros.MOSI), Number(macros.MISO), Number(macros.SCK)];
+    gen.toneDelay = /\btone\s*\([^;]*,[^;,]*,[^;]*;/.test(pre) && !parser.definesFunction('tone');
     const assembly = gen.generate(parser);
     return { ok: true, assembly, errors: [], debug: gen.debugInfo(parser) };
   } catch (err) {

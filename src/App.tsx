@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Maximize2, PanelLeftOpen, Upload, ZoomIn, ZoomOut } from 'lucide-react';
-import { BottomInstrumentsDock } from './components/BottomInstrumentsDock.tsx';
 import { ComponentPalette } from './components/ComponentPalette.tsx';
 import { CanvasTools } from './components/CanvasTools.tsx';
 import { DiagnosticsToasts } from './components/DiagnosticsToasts.tsx';
@@ -10,6 +9,8 @@ import { COMPACT_QUERY, useMediaQuery } from './components/useMediaQuery.ts';
 import { SchematicArea, type SchematicAreaHandle } from './components/SchematicArea.tsx';
 import { ShortcutsDialog } from './components/ShortcutsDialog.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { PanelBoundary } from './components/PanelBoundary.tsx';
+import { StorageWarning } from './components/StorageWarning.tsx';
 import { HelpHost } from './components/HelpHost.tsx';
 import { openHelp } from './help/events.ts';
 import { useLessons } from './lessons/lessonsStore.ts';
@@ -37,6 +38,9 @@ const CustomIcStudioModal = lazy(() =>
 const DemoLauncherModal = lazy(() =>
   import('./components/DemoLauncherModal.tsx').then((m) => ({ default: m.DemoLauncherModal })),
 );
+const BottomInstrumentsDock = lazy(() =>
+  import('./components/BottomInstrumentsDock.tsx').then((m) => ({ default: m.BottomInstrumentsDock })),
+);
 const LessonsPanel = lazy(() => import('./components/LessonsPanel.tsx').then((m) => ({ default: m.LessonsPanel })));
 
 function useOnceTrue(flag: boolean): boolean {
@@ -63,6 +67,7 @@ export function App() {
   const studioUsed = useOnceTrue(showCustomIcStudio);
   const demosUsed = useOnceTrue(showDemoLauncher);
   const lessonsUsed = useOnceTrue(useLessons((s) => s.open));
+  const dockUsed = useOnceTrue(useCircuitStore((s) => s.showInstrumentsDock));
   const initWorker = useCircuitStore((s) => s.initWorker);
   const importDocument = useCircuitStore((s) => s.importDocument);
 
@@ -277,15 +282,15 @@ export function App() {
     e.preventDefault();
     setDragOverFile(false);
     const file = e.dataTransfer?.files?.[0];
-    if (!file || file.size > LIMITS.maxFileBytes) return;
+    if (!file) return;
+    if (file.size > LIMITS.maxFileBytes) return window.alert(`${file.name} is too large to import.`);
     try {
       const text = await file.text();
       const rawObj = parseJsonSafe(text) as Record<string, unknown>;
       if (file.name.endsWith('.ic.json') || rawObj.schema === 'eleclyra.ic.v1' || rawObj.schema === LEGACY_IC_SCHEMA) {
         const ic = parseCustomIcFile(text);
         const st = useCircuitStore.getState();
-        st.registerCustomIc(ic);
-        st.setTool('place', 'custom_ic', ic.id);
+        st.setTool('place', 'custom_ic', st.importCustomIc(ic));
         return;
       }
       const parsed = parseCircuitFile(text);
@@ -298,8 +303,8 @@ export function App() {
       if (useCircuitStore.getState().viewMode === '3d') {
         requestAnimationFrame(() => view3dRef.current?.fitToScreen());
       }
-    } catch {
-      // Ignore invalid drop payload
+    } catch (err) {
+      window.alert(`Could not open ${file.name}: ${err instanceof Error ? err.message : 'not a circuit file'}`);
     }
   };
 
@@ -342,12 +347,16 @@ export function App() {
         <div className="relative flex min-h-0 flex-1 gap-2.5">
           {/* Left: component library (a drawer below 1024px). Stays mounted when hidden so search state survives */}
           <div className={`eleclyra-left pointer-events-auto min-h-0 ${showPalette ? 'flex' : 'hidden'}`}>
-            <ComponentPalette />
+            <PanelBoundary name="Part library">
+              <ComponentPalette />
+            </PanelBoundary>
           </div>
 
           {/* Centre: drawing tools, free board, hint + zoom row, instruments dock */}
           <div data-canvas-aperture className="@container flex min-w-0 flex-1 flex-col gap-2">
-            <CanvasTools onRotatePlacement={rotatePlacementView} onFitView={fitView} />
+            <PanelBoundary name="Drawing tools">
+              <CanvasTools onRotatePlacement={rotatePlacementView} onFitView={fitView} />
+            </PanelBoundary>
             <div data-canvas-free className="relative min-h-0 flex-1">
               {!showPalette && (
                 <button
@@ -383,16 +392,24 @@ export function App() {
             </div>
 
             <div className="pointer-events-auto">
-              <BottomInstrumentsDock />
+              <PanelBoundary name="Instruments" onClose={() => useCircuitStore.getState().setShowInstrumentsDock(false)}>
+                {dockUsed && (
+                  <Suspense fallback={null}>
+                    <BottomInstrumentsDock />
+                  </Suspense>
+                )}
+              </PanelBoundary>
             </div>
           </div>
 
           {/* Right: one slot for Inspector / Code / AI / Regs */}
-          {lessonsUsed && (
-            <Suspense fallback={null}>
-              <LessonsPanel onLoaded={() => schematicRef.current?.fitToScreen()} />
-            </Suspense>
-          )}
+          <PanelBoundary name="Lessons">
+            {lessonsUsed && (
+              <Suspense fallback={null}>
+                <LessonsPanel onLoaded={() => schematicRef.current?.fitToScreen()} />
+              </Suspense>
+            )}
+          </PanelBoundary>
           <RightDock onAiApplied={() => requestAnimationFrame(() => schematicRef.current?.fitToScreen())} />
         </div>
       </div>
@@ -410,27 +427,42 @@ export function App() {
         </div>
       )}
 
+      <StorageWarning />
       <DiagnosticsToasts modalOpen={showDemoLauncher || showCustomIcStudio || shortcutsOpen} />
-      {demosUsed && (
-        <Suspense fallback={null}>
-          <DemoLauncherModal onLoadedPreset={() => schematicRef.current?.fitToScreen()} />
-        </Suspense>
-      )}
-      {studioUsed && (
-        <Suspense fallback={null}>
-          <CustomIcStudioModal />
-        </Suspense>
-      )}
-      <WorkbenchHost />
-      <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-      <HelpHost />
-      {breadboardOpen && (
-        <Suspense fallback={null}>
-          <BreadboardView open onClose={() => setBreadboardOpen(false)} />
-        </Suspense>
-      )}
-      <SharedLinkPrompt
-        onLoaded={() => schematicRef.current?.fitToScreen()} />
+      <PanelBoundary name="Demo launcher" floating onClose={() => useCircuitStore.getState().setShowDemoLauncher(false)}>
+        {demosUsed && (
+          <Suspense fallback={null}>
+            <DemoLauncherModal onLoadedPreset={() => schematicRef.current?.fitToScreen()} />
+          </Suspense>
+        )}
+      </PanelBoundary>
+      <PanelBoundary name="Custom IC studio" floating onClose={() => useCircuitStore.getState().setShowCustomIcStudio(false)}>
+        {studioUsed && (
+          <Suspense fallback={null}>
+            <CustomIcStudioModal />
+          </Suspense>
+        )}
+      </PanelBoundary>
+      <PanelBoundary name="Workbench" floating onClose={() => useBenchStore.getState().setOpen(false)}>
+        <WorkbenchHost />
+      </PanelBoundary>
+      <PanelBoundary name="Shortcuts" floating onClose={() => setShortcutsOpen(false)}>
+        <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      </PanelBoundary>
+      <PanelBoundary name="Help" floating>
+        <HelpHost />
+      </PanelBoundary>
+      <PanelBoundary name="Breadboard" floating onClose={() => setBreadboardOpen(false)}>
+        {breadboardOpen && (
+          <Suspense fallback={null}>
+            <BreadboardView open onClose={() => setBreadboardOpen(false)} />
+          </Suspense>
+        )}
+      </PanelBoundary>
+      <PanelBoundary name="Shared link" floating>
+        <SharedLinkPrompt
+          onLoaded={() => schematicRef.current?.fitToScreen()} />
+      </PanelBoundary>
     </div>
   );
 }

@@ -168,31 +168,32 @@ export function evaluateBuiltinDigitalDevice(
       const mrLow = readPin('mr') === '0';
       const shcp = readPin('shcp');
       const stcp = readPin('stcp');
+      // latch first: with SHCP tied to STCP the storage register stays one pulse behind (datasheet)
+      if (st.prevClk2 === '0' && stcp === '1') {
+        st.latchReg = mrLow ? 0 : st.shiftReg;
+      }
       if (mrLow) {
         st.shiftReg = 0;
       } else if (st.prevClk === '0' && shcp === '1') {
         st.shiftReg = ((st.shiftReg << 1) | (readPin('ds') === '1' ? 1 : 0)) & 0xff;
-      }
-      if (st.prevClk2 === '0' && stcp === '1') {
-        st.latchReg = st.shiftReg;
       }
       st.prevClk = shcp;
       st.prevClk2 = stcp;
       for (let i = 0; i < 8; i++) {
         scheduleOut(`q${i}`, oeLow ? (((st.latchReg >> i) & 1) !== 0 ? '1' : '0') : 'Z');
       }
+      scheduleOut('q7s', (st.shiftReg & 0x80) !== 0 ? '1' : '0'); // Q7' cascade output
       break;
     }
 
     case 'ic_74hc165': {
       const plLow = readPin('pl') === '0';
-      const cp = readPin('cp');
-      const ceLow = readPin('ce') !== '1';
+      const cp: LogicValue = readPin('cp') === '1' || readPin('ce') === '1' ? '1' : '0'; // internal clock = CP OR CE
       if (plLow) {
         let loaded = 0;
         for (let i = 0; i < 8; i++) if (readPin(`d${i}`) === '1') loaded |= 1 << i;
         st.shiftReg = loaded;
-      } else if (ceLow && st.prevClk === '0' && cp === '1') {
+      } else if (st.prevClk === '0' && cp === '1') {
         st.shiftReg = ((st.shiftReg << 1) | (readPin('ds') === '1' ? 1 : 0)) & 0xff;
       }
       st.prevClk = cp;
@@ -242,11 +243,10 @@ export function evaluateBuiltinDigitalDevice(
 
     case 'ic_cd4017': {
       const rst = readPin('rst') === '1';
-      const inh = readPin('inh') === '1';
-      const clk = readPin('clk');
+      const clk: LogicValue = readPin('clk') === '1' && readPin('inh') !== '1' ? '1' : '0';
       if (rst) {
         st.counterVal = 0;
-      } else if (!inh && st.prevClk === '0' && clk === '1') {
+      } else if (st.prevClk === '0' && clk === '1') {
         st.counterVal = (st.counterVal + 1) % 10;
       }
       st.prevClk = clk;
@@ -259,12 +259,11 @@ export function evaluateBuiltinDigitalDevice(
 
     case 'ic_cd4026': {
       const rst = readPin('rst') === '1';
-      const inh = readPin('inh') === '1';
       const dei = readPin('dei') !== '0';
-      const clk = readPin('clk');
+      const clk: LogicValue = readPin('clk') === '1' && readPin('inh') !== '1' ? '1' : '0';
       if (rst) {
         st.counterVal = 0;
-      } else if (!inh && st.prevClk === '0' && clk === '1') {
+      } else if (st.prevClk === '0' && clk === '1') {
         st.counterVal = (st.counterVal + 1) % 10;
       }
       st.prevClk = clk;
@@ -274,6 +273,8 @@ export function evaluateBuiltinDigitalDevice(
         scheduleOut(segNames[i]!, dei && segs[i] === 1 ? '1' : '0');
       }
       scheduleOut('co', st.counterVal < 5 ? '1' : '0');
+      scheduleOut('deo', dei ? '1' : '0'); // display enable passed on to the next stage
+      scheduleOut('ucs', segs[2] === 1 ? '1' : '0'); // segment c, not gated by DEI
       break;
     }
   }

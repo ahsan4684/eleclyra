@@ -1,5 +1,6 @@
 /** Breadboard document with undo / redo, autosaved to localStorage. Files are workbench `.json` documents. */
 import { create } from 'zustand';
+import { keepBackup, reportSave } from '../store/storageStatus.ts';
 import type { OpResult } from '../workbench/model.ts';
 import { MAX_BENCH_BYTES, parseBench, serializeBench } from '../workbench/serialize.ts';
 import type { BenchDoc } from '../workbench/types.ts';
@@ -22,6 +23,7 @@ function restore(): BenchDoc {
     if (raw) {
       const r = loadBreadboard(raw);
       if ('doc' in r) return r.doc;
+      keepBackup(localStorage, STORAGE_KEY, raw);
     }
   } catch {
     // storage unavailable
@@ -32,8 +34,10 @@ function restore(): BenchDoc {
 function persist(doc: BenchDoc): void {
   try {
     localStorage.setItem(STORAGE_KEY, serializeBench(doc));
+    reportSave('breadboard', true);
   } catch {
     // storage unavailable or full: the board just will not survive a reload
+    reportSave('breadboard', false);
   }
 }
 

@@ -49,7 +49,7 @@ describe('physical board pinouts', () => {
         const gpio = boardGpio(arch);
         const bits = gpio.map((g) => g.bit);
         expect(new Set(bits).size, `${id} bits`).toBe(bits.length);
-        expect(Math.max(...bits), id).toBeLessThan(32);
+        expect(Math.max(...bits), id).toBeLessThan(96); // bits above 31 live in the second GPIO bank
         for (const g of gpio) expect(ids, `${id} ${g.pinId}`).toContain(g.pinId);
         expect(createVirtualMcu('mcu_rv32', 1e6, { mcuArch: arch }).pinMappings.length).toBe(gpio.length);
       }

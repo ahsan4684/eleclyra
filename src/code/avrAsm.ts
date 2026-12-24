@@ -154,7 +154,7 @@ export function assembleAvr(source: string, chip: AsmChip = 'atmega328p'): AsmRe
   const { symbols: builtin, flash, include } = CHIPS[chip];
   const errors: AsmResult['errors'] = [];
   const symbols = new Map<string, number>();
-  const aliases = new Map<string, string>();
+  const aliases = new Map<string, string>([['xl', 'r26'], ['xh', 'r27'], ['yl', 'r28'], ['yh', 'r29'], ['zl', 'r30'], ['zh', 'r31']]);
   const items: Array<{ line: number; op: string; args: string[]; addr: number }> = [];
   const fail = (line: number, err: unknown) => {
     if (errors.length < 20) errors.push({ line, message: err instanceof Error ? err.message : String(err) });
@@ -174,8 +174,12 @@ export function assembleAvr(source: string, chip: AsmChip = 'atmega328p'): AsmRe
       }
       if (!text) return;
       const [, word = '', rest = ''] = /^(\S+)\s*(.*)$/.exec(text) ?? [];
-      const op = word.toLowerCase();
+      let op = word.toLowerCase();
       const args = splitArgs(rest);
+      // shorthands for an immediate instruction
+      if (op === 'ser' && args.length === 1) [op] = ['ldi', args.push('0xFF')];
+      else if (op === 'sbr' && args.length === 2) op = 'ori';
+      else if (op === 'cbr' && args.length === 2) [op, args[1]] = ['andi', `0xFF & ~(${args[1]})`];
       if (op === '.equ') {
         const m = /^([A-Za-z_]\w*)\s*[=,]\s*(.+)$/.exec(rest);
         if (!m) throw new Error('Use .equ NAME = value');

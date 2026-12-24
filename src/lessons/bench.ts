@@ -45,6 +45,11 @@ export class Bench {
     this.kernel.loadDocument(this.doc, false);
   }
 
+  /** Types `text` into the serial monitor of a microcontroller. */
+  send(id: string, text: string): void {
+    this.kernel.serialWrite(id, text);
+  }
+
   /** Voltage (relative to ground) at "componentId:pinId"; NaN when the pin does not exist. */
   v(pin: string): number {
     const node = this.snap.netlist.pinToNode[pin];

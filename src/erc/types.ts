@@ -15,7 +15,11 @@ export type ErcRule =
   | 'cap-voltage'
   | 'i2c-pullup'
   | 'i2c-address'
-  | 'floating-input';
+  | 'floating-input'
+  | 'flyback-missing'
+  | 'flyback-reversed'
+  | 'pin-current'
+  | 'pin-voltage';
 
 export interface ErcProblem {
   /** Stable while the problem exists (usable as a React key) */

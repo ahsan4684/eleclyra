@@ -1033,6 +1033,12 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
       { id: 'gp20', label: 'GP20', dx: 80, dy: 180, domain: 'mixed', direction: 'bidir' },
       { id: 'gp21', label: 'GP21', dx: 80, dy: 200, domain: 'mixed', direction: 'bidir' },
       { id: 'gp22', label: 'GP22', dx: 80, dy: 220, domain: 'mixed', direction: 'bidir' },
+      // the rest of the board's ground pins; appended so older saved circuits keep their pin order
+      { id: 'gnd4', label: 'GND', dx: -80, dy: -160, domain: 'power', direction: 'bidir' },
+      { id: 'gnd5', label: 'GND', dx: -80, dy: -140, domain: 'power', direction: 'bidir' },
+      { id: 'gnd6', label: 'GND', dx: 80, dy: -180, domain: 'power', direction: 'bidir' },
+      { id: 'gnd7', label: 'GND', dx: 80, dy: -160, domain: 'power', direction: 'bidir' },
+      { id: 'gnd8', label: 'GND', dx: 80, dy: -140, domain: 'power', direction: 'bidir' },
     ],
     defaultProps: {
       code: DEFAULT_RP2040_C_CODE,

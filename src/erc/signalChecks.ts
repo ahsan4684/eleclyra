@@ -470,3 +470,136 @@ export function checkFloatingInputs(m: ErcModel, report: Report): void {
     }
   }
 }
+
+/** Coil-like parts: their two pins and the property (with a fallback) that holds the winding resistance */
+const COILS = {
+  relay: { a: 'coil_a', b: 'coil_b', ohms: 'coilResistance', noun: 'relay coil' },
+  solenoid: { a: 'a', b: 'b', ohms: 'dcr', noun: 'solenoid' },
+  dc_motor: { a: 'pos', b: 'neg', ohms: 'resistance', noun: 'motor' },
+} as const;
+
+const coilOf = (part: Part) => (part.deviceId ? undefined : COILS[part.comp.type as keyof typeof COILS]);
+
+const prop = (part: Part, key: string): number => Number(part.comp.props[key] ?? part.def.defaultProps?.[key]);
+
+/** A pin of a development board that firmware can drive */
+const isBoardIo = (ref: PinRef): boolean => isMcuType(ref.part.comp.type) && ref.pin.domain === 'mixed';
+
+/** A coil switched by a transistor or a board pin needs a diode to take the voltage spike at switch-off */
+export function checkFlyback(m: ErcModel, report: Report): void {
+  const clamps = m.parts.filter((p) => isPrimitive(p, 'diode', 'zener', 'tvs_diode', 'varistor', 'capacitor'));
+  for (const part of m.parts) {
+    const coil = coilOf(part);
+    if (!coil) continue;
+    const a = m.pin(part, coil.a);
+    const b = m.pin(part, coil.b);
+    if (!a || !b || !m.connected(a) || !m.connected(b)) continue;
+    const switchOn = (node: number) =>
+      (m.nets.get(node) ?? []).find(
+        (r) => isBoardIo(r) || (!r.part.deviceId && /bjt|darlington|mos|jfet|igbt/.test(r.part.comp.type) && (r.pin.id === 'c' || r.pin.id === 'd')),
+      );
+    for (const [end, other] of [[a, b], [b, a]] as const) {
+      const sw = m.volts(end.node) === null ? switchOn(end.node) : undefined;
+      if (!sw) continue;
+      // anything that can clamp the switched end counts (across the coil, across the transistor, or to a rail)
+      const near = clamps.filter((c) => {
+        const nodes = m.pinsOf(c).map((r) => r.node);
+        return nodes.includes(end.node) && nodes.some((n) => n !== end.node && (n === other.node || m.volts(n) !== null));
+      });
+      const supply = m.volts(other.node);
+      const backwards = near.find(
+        (c) => c.comp.type === 'diode' && m.pin(c, 'a')?.node === other.node && m.pin(c, 'k')?.node === end.node,
+      );
+      if (backwards && supply !== null && supply > 1 && !isBoardIo(sw)) {
+        report({
+          rule: 'flyback-reversed',
+          severity: 'error',
+          message: `${backwards.comp.label} across ${part.comp.label} is backwards: it shorts the supply when the transistor turns on.`,
+          fix: 'Turn the diode around: its cathode (K, the striped end) goes to the + supply.',
+          componentIds: [backwards.comp.id, part.comp.id],
+        });
+      } else if (near.length === 0) {
+        report({
+          rule: 'flyback-missing',
+          severity: 'warn',
+          message: `${part.comp.label} is switched by ${sw.part.comp.label} with no flyback diode; the voltage spike at switch-off can destroy it.`,
+          fix: `Add a diode (1N4007) across the ${coil.noun}, cathode (K) towards the + supply.`,
+          componentIds: [part.comp.id, sw.part.comp.id],
+        });
+      }
+      break;
+    }
+  }
+}
+
+/** Most a single board pin can safely source or sink, in amps (the ATmega absolute maximum) */
+const PIN_LIMIT = 0.04;
+
+/** Board pins asked for too much current, or wired to a voltage no board pin survives */
+export function checkPinLimits(m: ErcModel, report: Report): void {
+  for (const [node, refs] of m.nets) {
+    const io = refs.find(isBoardIo);
+    if (!io) continue;
+    const high = driveVolts(io)!;
+    const name = `${io.part.comp.label} pin ${io.pin.label || io.pin.id}`;
+    const fixed = m.volts(node);
+    if (fixed !== null) {
+      if (fixed > 5.5 || fixed < -0.5) {
+        report({
+          rule: 'pin-voltage',
+          severity: 'error',
+          key: String(node),
+          message: `${name} is wired to ${Number(fixed.toFixed(1))} V, which would damage the board.`,
+          fix: 'Bring the signal down with a voltage divider or level shifter.',
+          componentIds: [io.part.comp.id],
+        });
+      }
+      continue;
+    }
+
+    /** Worst current into a net held at `v`, `drop` volts being lost on the way */
+    const amps = (v: number, ohms: number, drop = 0) => Math.max(v - drop, high - v - drop) / Math.max(ohms, 0.1);
+    for (const ref of refs) {
+      const { part, pin } = ref;
+      const far = (id: string) => m.pin(part, id);
+      let current = 0;
+      const coil = coilOf(part);
+      if (coil && (pin.id === coil.a || pin.id === coil.b)) {
+        const other = far(pin.id === coil.a ? coil.b : coil.a);
+        const v = other && m.connected(other) ? m.volts(other.node) : null;
+        if (v !== null) current = amps(v, prop(part, coil.ohms));
+      } else if (isPrimitive(part, 'resistor')) {
+        const other = far(pin.id === 'a' ? 'b' : 'a');
+        if (!other || !m.connected(other)) continue;
+        const ohms = prop(part, 'resistance');
+        const v = m.volts(other.node);
+        if (v !== null) current = amps(v, ohms);
+        else {
+          for (const next of m.nets.get(other.node) ?? []) {
+            if (!isPrimitive(next.part, 'led') || next.pin.id !== 'a') continue;
+            const k = m.pin(next.part, 'k');
+            if (k && m.volts(k.node) === 0) current = (high - getLedVf(String(next.part.comp.props.color ?? ''))) / Math.max(ohms, 0.1);
+          }
+        }
+      } else if (isPrimitive(part, 'npn_bjt', 'darlington_npn') && pin.id === 'b') {
+        const e = far('e');
+        if (e && m.volts(e.node) === 0) current = Infinity;
+      }
+      if (!(current > PIN_LIMIT)) continue;
+      report({
+        rule: 'pin-current',
+        severity: 'warn',
+        key: String(node),
+        message:
+          current === Infinity
+            ? `${name} drives the base of ${part.comp.label} with no resistor, so far too much current flows.`
+            : `${name} would have to carry about ${Math.round(current * 1000)} mA through ${part.comp.label}; a pin is good for about ${PIN_LIMIT * 1000} mA.`,
+        fix: coil
+          ? `Switch the ${coil.noun} with a transistor or driver, not straight from the pin.`
+          : 'Use a larger resistor (220 Ω to 10 kΩ), or switch the load with a transistor.',
+        componentIds: [io.part.comp.id, part.comp.id],
+      });
+      break;
+    }
+  }
+}

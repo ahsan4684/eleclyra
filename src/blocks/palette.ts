@@ -87,6 +87,20 @@ export const PALETTE: PaletteItem[] = [
     make: (p, pins) => withVariable(p, (name) => withId({ kind: 'setVar', name, value: { kind: 'analogRead', pin: firstAnalog(pins) } })),
   },
   {
+    id: 'tone',
+    label: 'Play tone',
+    category: 'Pins',
+    hint: 'Sound a buzzer: pitch in hertz, for some milliseconds',
+    make: (_p, pins) => ({ stmt: withId({ kind: 'tone', pin: firstPin(pins), freq: num(440), ms: num(200) }) }),
+  },
+  {
+    id: 'noTone',
+    label: 'Stop tone',
+    category: 'Pins',
+    hint: 'Silence the buzzer',
+    make: (_p, pins) => ({ stmt: withId({ kind: 'noTone', pin: firstPin(pins) }) }),
+  },
+  {
     id: 'wait',
     label: 'Wait',
     category: 'Time & Serial',
@@ -128,6 +142,30 @@ export const PALETTE: PaletteItem[] = [
     make: (p) => withVariable(p, (name) => withId({ kind: 'changeVar', name, by: num(1) })),
   },
   {
+    id: 'random',
+    label: 'Random number',
+    category: 'Variables',
+    hint: 'Store a random number between two values',
+    make: (p) => withVariable(p, (name) => withId({ kind: 'setVar', name, value: { kind: 'call', fn: 'random', args: [num(1), num(10)] } })),
+  },
+  {
+    id: 'map',
+    label: 'Map range',
+    category: 'Variables',
+    hint: 'Rescale a reading, e.g. 0-1023 to 0-255',
+    make: (p, pins) =>
+      withVariable(p, (name) =>
+        withId({ kind: 'setVar', name, value: { kind: 'call', fn: 'map', args: [{ kind: 'analogRead', pin: firstAnalog(pins) }, num(0), num(1023), num(0), num(255)] } }),
+      ),
+  },
+  {
+    id: 'serialRead',
+    label: 'Serial read',
+    category: 'Time & Serial',
+    hint: 'Store the next character typed in the serial monitor (-1 when there is none)',
+    make: (p) => withVariable(p, (name) => withId({ kind: 'setVar', name, value: { kind: 'serialRead' } })),
+  },
+  {
     id: 'if',
     label: 'If',
     category: 'Control',
@@ -160,5 +198,19 @@ export const PALETTE: PaletteItem[] = [
     make: (_p, pins) => ({
       stmt: withId({ kind: 'while', cond: { kind: 'compare', op: '==', left: { kind: 'digitalRead', pin: pins.digital.some((o) => o.value === '2') ? '2' : firstPin(pins) }, right: { kind: 'level', value: 'LOW' } }, body: [] }),
     }),
+  },
+  {
+    id: 'for',
+    label: 'Count loop',
+    category: 'Control',
+    hint: 'Count a variable from one number to another, running blocks each time',
+    make: (p) => withVariable(p, (name) => withId({ kind: 'for', name, from: num(1), to: num(10), body: [] })),
+  },
+  {
+    id: 'break',
+    label: 'Break',
+    category: 'Control',
+    hint: 'Leave the loop early (put it inside a loop)',
+    make: () => ({ stmt: withId({ kind: 'break' }) }),
   },
 ];
