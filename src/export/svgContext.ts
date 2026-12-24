@@ -278,6 +278,12 @@ export class SvgContext {
     return g;
   }
 
+  // The screen's dot grid is a bitmap tile and its glows are bitmap sprites: a vector drawing leaves both out.
+  createPattern(): null {
+    return null;
+  }
+  drawImage(): void {}
+
   toSvg(width: number, height: number): string {
     const defs = this.gradients.map((g) => {
       const attrs = Object.entries(g.attrs).map(([k, v]) => `${k}="${v}"`).join(' ');

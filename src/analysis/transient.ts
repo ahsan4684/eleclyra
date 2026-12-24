@@ -52,6 +52,8 @@ export function fftAnalysis(req: FftRequest, onProgress?: (done: number) => void
     );
   }
 
+  // Backward Euler damps coarse steps: split each sample into finer solves while the step budget allows
+  const over = Math.max(1, Math.min(8, Math.floor(MAX_SOLVER_STEPS / steps), Math.floor(ts / 1e-6)));
   let failed = 0;
   for (let left = req.settle; left > 1e-9; left -= 0.01) {
     kernel.advance(Math.min(0.01, left), Infinity, Infinity);
@@ -61,7 +63,8 @@ export function fftAnalysis(req: FftRequest, onProgress?: (done: number) => void
   const signal: number[] = [];
   const start = kernel.simTime;
   for (let i = 0; i < req.samples; i++) {
-    const snap = kernel.advance(ts, Infinity, Infinity);
+    let snap = kernel.advance(ts / over, Infinity, Infinity);
+    for (let k = 1; k < over; k++) snap = kernel.advance(ts / over, Infinity, Infinity);
     if (!snap.converged) failed++;
     time.push(kernel.simTime - start);
     signal.push(snap.nodeVoltages[req.node] ?? 0);

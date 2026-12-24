@@ -1,4 +1,6 @@
 import type { BoardCompileEnv } from '../boardPinouts.ts';
+import { libRuntime } from './libRuntime.ts';
+import { SOFT_RUNTIME } from './softRuntime.ts';
 
 export interface CompileError {
   line: number;
@@ -21,13 +23,17 @@ export interface CDebugLocal {
   size: number;
   isArray: boolean;
   isString: boolean;
+  /** `float` or an array of them: the words are IEEE 754 bit patterns */
+  isFloat?: boolean;
+  /** Arduino `String`: the characters are stored in the variable itself */
+  isStringObject?: boolean;
   /** 0 for parameters */
   declLine: number;
 }
 
 export interface CDebugInfo {
   functions: Array<{ name: string; locals: CDebugLocal[] }>;
-  globals: Array<{ name: string; size: number; isArray: boolean; isString: boolean }>;
+  globals: Array<{ name: string; size: number; isArray: boolean; isString: boolean; isFloat?: boolean; isStringObject?: boolean }>;
 }
 
 interface Token {
@@ -205,7 +211,13 @@ function tokenize(src: string): Token[] {
       continue;
     }
 
-    if (/[0-9]/.test(ch)) {
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(src[i + 1] ?? ''))) {
+      const real = /^(?:(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)[fF]?/.exec(src.slice(i, i + 64));
+      if (real) {
+        advance(real[0].length);
+        tokens.push({ kind: 'num', text: real[0], line: tokLine, col: tokCol });
+        continue;
+      }
       let text = '';
       while (i < src.length && /[0-9a-fA-FxXbBuUlL]/.test(src[i]!)) {
         text += src[i]!;
@@ -279,9 +291,11 @@ const TYPE_KEYWORDS = new Set([
   'int16_t',
   'size_t',
   'byte',
+  'float',
+  'String',
 ]);
 
-type BaseType = 'int' | 'uint' | 'char' | 'uchar' | 'schar' | 'short' | 'ushort' | 'bool' | 'void';
+type BaseType = 'int' | 'uint' | 'char' | 'uchar' | 'schar' | 'short' | 'ushort' | 'bool' | 'void' | 'float' | 'String';
 
 interface CType {
   base: BaseType;
@@ -291,7 +305,18 @@ interface CType {
 
 const INT: CType = { base: 'int', ptr: 0 };
 const UINT: CType = { base: 'uint', ptr: 0 };
-const UNSUPPORTED_TYPES = new Set(['float', 'double', 'String']);
+const FLOAT: CType = { base: 'float', ptr: 0 };
+const STRING: CType = { base: 'String', ptr: 0 };
+const UNSUPPORTED_TYPES = new Set(['double']);
+/** Bytes in a String variable, terminating 0 included */
+const STRING_BYTES = 128;
+
+const isFloatType = (t: CType): boolean => t.base === 'float' && t.ptr === 0;
+const isObject = (t: CType): boolean => t.base === 'String' && t.ptr === 0;
+
+const floatView = new DataView(new ArrayBuffer(4));
+const floatBits = (v: number): number => (floatView.setFloat32(0, v), floatView.getInt32(0));
+const bitsFloat = (bits: number): number => (floatView.setInt32(0, bits), floatView.getFloat32(0));
 
 const isCharType = (t: CType): boolean => t.base === 'char' && t.ptr === 0;
 const isStringType = (t: CType): boolean => t.base === 'char' && t.ptr === 1;
@@ -335,12 +360,37 @@ type Expr =
   | { kind: 'str'; label: string; raw: string }
   | { kind: 'var'; name: string }
   | { kind: 'index'; name: string; index: Expr }
-  | { kind: 'call'; name: string; args: Expr[]; line: number; col: number }
+  | { kind: 'call'; name: string; args: Expr[]; line: number; col: number; obj?: LibObject }
   | { kind: 'cast'; type: CType; arg: Expr }
+  | { kind: 'length'; arg: Expr }
   | { kind: 'unary'; op: string; arg: Expr; postfix?: boolean }
   | { kind: 'assign'; op: string; target: { name: string; index?: Expr }; value: Expr }
   | { kind: 'binary'; op: string; left: Expr; right: Expr }
   | { kind: 'ternary'; cond: Expr; thenExpr: Expr; elseExpr: Expr };
+
+/** A global `Servo s;` or `LiquidCrystal_I2C lcd(addr, cols, rows);` */
+interface LibObject {
+  cls: 'Servo' | 'LiquidCrystal_I2C';
+  index: number;
+  args: Expr[];
+}
+
+const LIB_CLASSES = new Set(['Servo', 'LiquidCrystal_I2C']);
+
+/** method -> [min, max] argument count */
+const LIB_METHODS: Record<string, Record<string, [number, number]>> = {
+  Wire: {
+    begin: [0, 0],
+    beginTransmission: [1, 1],
+    write: [1, 1],
+    endTransmission: [0, 1],
+    requestFrom: [2, 2],
+    available: [0, 0],
+    read: [0, 0],
+  },
+  Servo: { attach: [1, 1], write: [1, 1] },
+  LiquidCrystal_I2C: { init: [0, 0], backlight: [0, 0], setCursor: [2, 2], print: [1, 1], clear: [0, 0] },
+};
 
 interface VarDecl {
   name: string;
@@ -394,9 +444,11 @@ class CParser {
   public functions: FuncDecl[] = [];
   public stringLiterals: Array<{ label: string; raw: string }> = [];
   private strCounter = 0;
+  private strPrefix: string;
 
-  constructor(tokens: Token[]) {
+  constructor(tokens: Token[], strPrefix = '_str_') {
     this.tokens = tokens;
+    this.strPrefix = strPrefix;
   }
 
   private peek(offset = 0): Token {
@@ -438,6 +490,8 @@ class CParser {
     if (UNSUPPORTED_TYPES.has(t.text)) {
       throw new CompileSyntaxError(t.line, t.col, `'${t.text}' is not supported`);
     }
+    // `String(x)` is a value, not a declaration
+    if (t.text === 'String' && this.peek(1).text === '(') return false;
     return t.text === 'const' || t.text === 'unsigned' || t.text === 'signed' || t.text === 'static' || t.text === 'volatile' || TYPE_KEYWORDS.has(t.text);
   }
 
@@ -462,7 +516,16 @@ class CParser {
     else if (has('uint32_t') || has('size_t')) base = 'uint';
     else if (has('bool')) base = 'bool';
     else if (has('void')) base = 'void';
-    return { type: { base, ptr: this.parseStars() }, isConst: has('const'), isStatic: has('static') };
+    for (const special of ['float', 'String'] as const) {
+      if (!has(special)) continue;
+      if (words.some((w) => w !== special && w !== 'const' && w !== 'static' && w !== 'volatile')) {
+        throw new CompileSyntaxError(start.line, start.col, `Invalid type '${words.join(' ')}'`);
+      }
+      base = special;
+    }
+    const ptr = this.parseStars();
+    if (base === 'String' && ptr > 0) throw new CompileSyntaxError(start.line, start.col, 'Pointers to String are not supported');
+    return { type: { base, ptr }, isConst: has('const'), isStatic: has('static') };
   }
 
   private parseStars(): number {
@@ -504,6 +567,7 @@ class CParser {
         init = this.parseExpr();
       }
     }
+    if (type.base === 'String' && (isArray || initList || type.ptr > 0)) throw fail('Arrays of String are not supported');
     if (isArray) {
       if (init) {
         if (init.kind !== 'str' || !isCharType(type)) throw fail(`Array '${nameTok.text}' needs a { } initializer`);
@@ -521,43 +585,70 @@ class CParser {
     return { name: nameTok.text, type, isArray, isConst, size: size ?? 1, init, initList };
   }
 
-  /** Folds a compile-time constant; null when the expression is not one */
+  /** Folds a compile-time integer constant; null when the expression is not one */
   public constEval(e: Expr): number | null {
+    const c = this.fold(e);
+    return c && !c.float ? c.v : null;
+  }
+
+  /** Like constEval but also folds floats; `v` of a float is its value, not its bits */
+  private fold(e: Expr): { v: number; float: boolean; uns?: boolean } | null {
+    const int = (v: number, uns = false) => ({ v, float: false, uns });
+    const real = (v: number) => ({ v: Math.fround(v), float: true });
     switch (e.kind) {
       case 'num':
-        return e.value | 0;
+        return isFloatType(e.type) ? real(bitsFloat(e.value)) : int(e.value | 0, e.type.base === 'uint');
       case 'var': {
         const g = this.globals.find((x) => x.name === e.name);
-        const v = g && g.isConst && !g.isArray && g.type.ptr === 0 ? g.initValues[0] ?? 0 : null;
-        return typeof v === 'number' ? v : null;
+        if (!g || !g.isConst || g.isArray || g.type.ptr !== 0 || isObject(g.type)) return null;
+        const v = g.initValues[0] ?? 0;
+        if (typeof v !== 'number') return null;
+        return isFloatType(g.type) ? real(bitsFloat(v)) : int(v, g.type.base === 'uint');
       }
       case 'cast': {
-        const v = this.constEval(e.arg);
-        return v === null ? null : wrapValue(v, e.type);
+        const c = this.fold(e.arg);
+        if (!c || e.type.ptr > 0 || isObject(e.type)) return null;
+        const v = this.convertConst(c, e.type);
+        if (v === null) return null;
+        return isFloatType(e.type) ? real(bitsFloat(v)) : int(v, e.type.base === 'uint');
       }
       case 'unary': {
-        const v = this.constEval(e.arg);
-        if (v === null) return null;
-        if (e.op === '-') return -v | 0;
-        if (e.op === '~') return ~v;
-        if (e.op === '!') return v === 0 ? 1 : 0;
+        const c = this.fold(e.arg);
+        if (!c) return null;
+        if (e.op === '-') return c.float ? real(-c.v) : int(-c.v | 0, c.uns);
+        if (e.op === '~') return c.float ? null : int(~c.v, c.uns);
+        if (e.op === '!') return int(c.v === 0 ? 1 : 0);
         return null;
       }
       case 'binary': {
-        const a = this.constEval(e.left);
-        const b = this.constEval(e.right);
-        if (a === null || b === null) return null;
+        const l = this.fold(e.left);
+        const r = this.fold(e.right);
+        if (!l || !r) return null;
+        if (l.float || r.float) {
+          const x = l.float ? l.v : Math.fround(l.uns ? l.v >>> 0 : l.v);
+          const y = r.float ? r.v : Math.fround(r.uns ? r.v >>> 0 : r.v);
+          switch (e.op) {
+            case '+': return real(x + y);
+            case '-': return real(x - y);
+            case '*': return real(x * y);
+            case '/': return real(x / y);
+            default: return null;
+          }
+        }
+        const a = l.v;
+        const b = r.v;
+        const uns = l.uns || r.uns;
         switch (e.op) {
-          case '+': return (a + b) | 0;
-          case '-': return (a - b) | 0;
-          case '*': return Math.imul(a, b);
-          case '/': return b === 0 ? null : (a / b) | 0;
-          case '%': return b === 0 ? null : a % b | 0;
-          case '<<': return a << b;
-          case '>>': return a >> b;
-          case '&': return a & b;
-          case '|': return a | b;
-          case '^': return a ^ b;
+          case '+': return int((a + b) | 0, uns);
+          case '-': return int((a - b) | 0, uns);
+          case '*': return int(Math.imul(a, b), uns);
+          case '/': return b === 0 ? null : int((a / b) | 0, uns);
+          case '%': return b === 0 ? null : int(a % b | 0, uns);
+          case '<<': return int(a << b, l.uns);
+          case '>>': return int(a >> b, l.uns);
+          case '&': return int(a & b, uns);
+          case '|': return int(a | b, uns);
+          case '^': return int(a ^ b, uns);
           default: return null;
         }
       }
@@ -566,21 +657,66 @@ class CParser {
     }
   }
 
+  /** The word stored for constant `c` in a variable of type `t`; null when it does not fit */
+  private convertConst(c: { v: number; float: boolean; uns?: boolean }, t: CType): number | null {
+    if (isFloatType(t)) return floatBits(c.float ? c.v : c.uns ? c.v >>> 0 : c.v);
+    if (!c.float) return wrapValue(c.v, t);
+    if (t.base === 'bool') return c.v === 0 ? 0 : 1;
+    const v = Math.trunc(c.v);
+    const max = t.base === 'uint' ? 0xffffffff : 0x7fffffff;
+    const min = t.base === 'uint' ? 0 : -0x80000000;
+    return v >= min && v <= max ? wrapValue(v | 0, t) : null;
+  }
+
   private toGlobal(decl: VarDecl, name: string, line: number, col: number): GlobalDecl {
     const items = decl.initList ?? (decl.init ? [decl.init] : []);
-    const initValues = items.map((item) => {
-      if (item.kind === 'str' && decl.type.ptr === 1 && decl.type.base === 'char') return item.label;
-      const v = this.constEval(item);
-      if (v === null || (decl.type.ptr > 0 && v !== 0)) {
-        throw new CompileSyntaxError(line, col, `Initializer of '${decl.name}' must be a constant`);
-      }
-      return wrapValue(v, decl.type);
-    });
+    const bad = () => new CompileSyntaxError(line, col, `Initializer of '${decl.name}' must be a constant`);
+    let initValues: Array<number | string>;
+    if (isObject(decl.type)) {
+      const [item] = items;
+      if (item && item.kind !== 'str') throw bad();
+      initValues = item ? decodeString(item.raw) : [];
+      if (initValues.length > STRING_BYTES) throw new CompileSyntaxError(line, col, 'String longer than 127 characters');
+    } else {
+      initValues = items.map((item) => {
+        if (item.kind === 'str' && decl.type.ptr === 1 && decl.type.base === 'char') return item.label;
+        const c = this.fold(item);
+        if (c === null || (decl.type.ptr > 0 && (c.v !== 0 || c.float))) throw bad();
+        const v = decl.type.ptr > 0 ? 0 : this.convertConst(c, decl.type);
+        if (v === null) throw bad();
+        return v;
+      });
+    }
     return { name, type: decl.type, isArray: decl.isArray, isConst: decl.isConst, size: decl.size, initValues };
+  }
+
+  private objects = new Map<string, LibObject>();
+
+  private parseObjects(): void {
+    const cls = this.next().text as LibObject['cls'];
+    do {
+      const name = this.expectIdent();
+      const args: Expr[] = [];
+      if (cls === 'LiquidCrystal_I2C') {
+        this.expect('(');
+        do args.push(this.parseExpr());
+        while (this.match(','));
+        this.expect(')');
+        if (args.length !== 3) throw new CompileSyntaxError(name.line, name.col, `${cls} expects (address, columns, rows)`);
+      }
+      const index = [...this.objects.values()].filter((o) => o.cls === cls).length;
+      if (index >= 16) throw new CompileSyntaxError(name.line, name.col, `More than 16 ${cls} objects are not supported`);
+      this.objects.set(name.text, { cls, index, args });
+    } while (this.match(','));
+    this.expect(';');
   }
 
   parseProgram(): void {
     while (this.peek().kind !== 'eof') {
+      if (LIB_CLASSES.has(this.peek().text) && this.peek(1).kind === 'ident') {
+        this.parseObjects();
+        continue;
+      }
       if (!this.isTypeStart()) {
         const t = this.peek();
         throw new CompileSyntaxError(t.line, t.col, `Expected declaration, got '${t.text}'`);
@@ -607,6 +743,7 @@ class CParser {
               if (this.peek().kind === 'num') this.next();
               this.expect(']');
               type.ptr++;
+              if (type.base === 'String') throw new CompileSyntaxError(nameTok.line, nameTok.col, 'Arrays of String are not supported');
             }
             params.push({ name: pName, type, isArray: false, isConst: p.isConst, size: 1 });
             if (this.match(',')) continue;
@@ -960,6 +1097,14 @@ class CParser {
       if (this.peek().text === '++' || this.peek().text === '--') {
         const op = this.next().text;
         expr = { kind: 'unary', op, arg: expr, postfix: true };
+      } else if (this.peek().text === '.') {
+        const dot = this.next();
+        if (this.expectIdent().text !== 'length') {
+          throw new CompileSyntaxError(dot.line, dot.col, 'Only .length() is supported on a String');
+        }
+        this.expect('(');
+        this.expect(')');
+        expr = { kind: 'length', arg: expr };
       } else {
         break;
       }
@@ -971,8 +1116,13 @@ class CParser {
     const t = this.peek();
     if (t.kind === 'num') {
       this.next();
-      if (!/^(0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)[uUlL]*$/.test(t.text) || this.peek().text === '.') {
-        throw new CompileSyntaxError(t.line, t.col, 'Floating-point numbers are not supported');
+      if (/^[\d.]/.test(t.text) && !/^0[xXbB]/.test(t.text) && /[.eE]/.test(t.text)) {
+        const value = Math.fround(Number(t.text.replace(/[fF]$/, '')));
+        if (!Number.isFinite(value)) throw new CompileSyntaxError(t.line, t.col, `'${t.text}' is out of range for float`);
+        return { kind: 'num', value: floatBits(value), type: FLOAT };
+      }
+      if (!/^(0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)[uUlL]*$/.test(t.text)) {
+        throw new CompileSyntaxError(t.line, t.col, `Invalid number '${t.text}'`);
       }
       const value = parseIntLiteral(t.text);
       return { kind: 'num', value, type: /u/i.test(t.text) || value > 0x7fffffff ? UINT : INT };
@@ -983,7 +1133,7 @@ class CParser {
     }
     if (t.kind === 'str') {
       this.next();
-      const label = `_str_${this.strCounter++}`;
+      const label = `${this.strPrefix}${this.strCounter++}`;
       this.stringLiterals.push({ label, raw: t.text });
       return { kind: 'str', label, raw: t.text };
     }
@@ -1001,6 +1151,25 @@ class CParser {
         const method = this.expectIdent().text;
         name = `Serial.${method}`;
       }
+      if (LIB_CLASSES.has(name) && this.peek().kind === 'ident') {
+        throw new CompileSyntaxError(t.line, t.col, `${name} objects must be declared globally`);
+      }
+      const obj = this.objects.get(name);
+      if ((obj || name === 'Wire') && this.match('.')) {
+        const cls = obj?.cls ?? 'Wire';
+        const method = this.expectIdent().text;
+        if (!Object.hasOwn(LIB_METHODS[cls]!, method)) {
+          throw new CompileSyntaxError(t.line, t.col, `'${cls}.${method}()' is not supported`);
+        }
+        this.expect('(');
+        const args: Expr[] = [];
+        if (!this.match(')')) {
+          do args.push(this.parseExpr());
+          while (this.match(','));
+          this.expect(')');
+        }
+        return { kind: 'call', name: `${cls}.${method}`, args, line: t.line, col: t.col, obj };
+      }
       if (this.match('(')) {
         const args: Expr[] = [];
         if (!this.match(')')) {
@@ -1009,6 +1178,10 @@ class CParser {
             if (!this.match(',')) break;
           }
           this.expect(')');
+        }
+        if (name === 'int' || name === 'float') {
+          if (args.length !== 1) throw new CompileSyntaxError(t.line, t.col, `'${name}()' expects 1 argument`);
+          return { kind: 'cast', type: name === 'int' ? INT : FLOAT, arg: args[0]! };
         }
         return { kind: 'call', name, args, line: t.line, col: t.col };
       }
@@ -1050,12 +1223,27 @@ const BUILTINS: Record<string, number> = {
   min: 2,
   max: 2,
   abs: 1,
+  __servo_us: 2,
+  __rx_avail: 0,
+  __rx_peek: 0,
+  __rx_take: 0,
+};
+
+/** Serial input methods (Serial.x -> __serial_x in libRuntime): argument count */
+const SERIAL_IN: Record<string, number> = {
+  'Serial.available': 0,
+  'Serial.read': 0,
+  'Serial.peek': 0,
+  'Serial.parseInt': 0,
+  'Serial.readString': 0,
+  'Serial.readStringUntil': 1,
 };
 
 const words = (s: { type: CType; isArray: boolean; size: number }): number =>
-  s.isArray ? Math.ceil((s.size * elemSize(s.type)) / 4) : 1;
+  s.isArray ? Math.ceil((s.size * elemSize(s.type)) / 4) : isObject(s.type) ? STRING_BYTES / 4 : 1;
 
 class CodeGenerator {
+  private usesJump = false;
   private lines: string[] = [];
   private labelCounter = 0;
   private globalMap: Scope = new Map();
@@ -1066,6 +1254,17 @@ class CodeGenerator {
   private fn: FuncDecl | null = null;
 
   private debugFunctions: CDebugInfo['functions'] = [];
+  /** Set once the sketch needs softRuntime.ts */
+  private needsRuntime = false;
+  /** True while the runtime itself is being generated (no debugger information) */
+  private inRuntime = false;
+  private usesLib = false;
+  /** Board pins Wire runs on (Uno A4/A5 unless the board says otherwise) */
+  i2cPins: [number, number] = [18, 19];
+  /** Lowest frame offset handed out: locals first, then String temporaries of the current statement */
+  private tempOff = 0;
+  private frameLow = 0;
+  private localsLow = 0;
 
   debugInfo(program: CParser): CDebugInfo {
     return {
@@ -1075,6 +1274,8 @@ class CodeGenerator {
         size: words(g),
         isArray: g.isArray,
         isString: g.type.base === 'char' && g.type.ptr === 1,
+        ...(g.type.base === 'float' && g.type.ptr === 0 ? { isFloat: true } : {}),
+        ...(isObject(g.type) ? { isStringObject: true } : {}),
       })),
     };
   }
@@ -1118,6 +1319,7 @@ class CodeGenerator {
   /** Truncates a0 to the width of the destination type */
   private wrap(t: CType): void {
     if (t.ptr > 0) return;
+
     const shift = (bits: number, right: string) => {
       this.emit(`  slli a0, a0, ${bits}`);
       this.emit(`  ${right} a0, a0, ${bits}`);
@@ -1127,6 +1329,71 @@ class CodeGenerator {
     else if (t.base === 'short') shift(16, 'srai');
     else if (t.base === 'ushort') shift(16, 'srli');
     else if (t.base === 'bool') this.emit('  snez a0, a0');
+  }
+
+  private rt(name: string): void {
+    this.needsRuntime = true;
+    this.emit(`  call _rt_${name}`);
+  }
+
+  /** Converts the value in a0 from type `from` to type `to`, truncating as a store would */
+  private convert(from: CType, to: CType): void {
+    if (from.ptr === 0 && to.ptr === 0) {
+      if (isFloatType(from) && !isFloatType(to)) {
+        if (to.base === 'bool') {
+          this.emit('  slli a0, a0, 1');
+        } else {
+          this.emit(`  li a1, ${to.base === 'uint' ? 1 : 0}`);
+          this.rt('__f_toi');
+        }
+      } else if (isFloatType(to)) {
+        if (!isFloatType(from)) this.rt(from.base === 'uint' ? '__f_utof' : '__f_itof');
+        return;
+      }
+    }
+    this.wrap(to);
+  }
+
+  /** a0 = 0 when `expr` is false */
+  private genCond(expr: Expr, locals: Scope): void {
+    const t = this.genValue(expr, locals);
+    if (isObject(t)) throw this.fail('A String cannot be used as a condition');
+    if (isFloatType(t)) this.emit('  slli a0, a0, 1');
+  }
+
+  /** Reserves a String buffer in the frame for the current statement */
+  private newTemp(): number {
+    this.tempOff -= STRING_BYTES;
+    this.frameLow = Math.min(this.frameLow, this.tempOff);
+    return this.tempOff;
+  }
+
+  /** Appends the value of `expr` to the String whose address is on top of the stack */
+  private genAppend(expr: Expr, locals: Scope): void {
+    const t = this.typeOf(expr, locals);
+    if (!(isObject(t) || isStringType(t) || (t.ptr === 0 && t.base !== 'void'))) throw this.fail('This value cannot be added to a String');
+    this.genValue(expr, locals);
+    this.emit('  mv a1, a0');
+    this.emit('  lw a0, 0(sp)');
+    if (isObject(t) || t.ptr > 0) this.rt('__s_cat');
+    else if (isCharType(t)) this.rt('__s_catc');
+    else if (isFloatType(t)) this.rt('__f_cat');
+    else this.rt(t.base === 'uint' ? '__s_catu' : '__s_cati');
+  }
+
+  /** Builds `parts` joined in a new temporary and leaves its address in a0 */
+  private genTempString(parts: Expr[], locals: Scope): void {
+    const off = this.newTemp();
+    this.emit(`  addi a0, s0, ${off}`);
+    this.emit('  sb zero, 0(a0)');
+    this.push();
+    for (const p of parts) this.genAppend(p, locals);
+    this.pop('a0');
+  }
+
+  private requireText(expr: Expr, locals: Scope): void {
+    const t = this.typeOf(expr, locals);
+    if (!isObject(t) && !isStringType(t) && !isCharType(t)) throw this.fail('Only text can be stored in a String; use String(value)');
   }
 
   generate(program: CParser): string {
@@ -1155,23 +1422,46 @@ class CodeGenerator {
     for (const fn of program.functions) {
       this.genFunction(fn);
     }
+    const userStrings = program.stringLiterals;
+    const stringReturns = program.functions.filter((f) => isObject(f.ret)).map((f) => f.name);
 
     this.emitRuntimeLibrary();
+
+    let libGlobals: GlobalDecl[] = [];
+    const strings = [...userStrings];
+    if (this.needsRuntime) {
+      const extra = this.usesLib ? libRuntime(...this.i2cPins) : '';
+      const lib = new CParser(tokenize(SOFT_RUNTIME + extra), '_rtstr_');
+      lib.parseProgram();
+      this.inRuntime = true;
+      this.globalMap = new Map(
+        lib.globals.map((g) => [g.name, { type: g.type, isArray: g.isArray, isConst: g.isConst, size: g.size, label: `_g_${g.name}` }]),
+      );
+      libGlobals = lib.globals;
+      this.funcs = new Map(lib.functions.map((f) => [f.name, f]));
+      for (const fn of lib.functions) this.genFunction(fn);
+      stringReturns.push(...lib.functions.filter((f) => isObject(f.ret)).map((f) => f.name));
+      strings.push(...lib.stringLiterals);
+    }
 
     // Emit global data & rodata strings
     this.emit('.data');
     this.emit('.align 2');
-    for (const g of [...program.globals, ...program.statics]) {
+    for (const g of [...program.globals, ...program.statics, ...libGlobals]) {
       this.emit(`_g_${g.name}:`);
-      const bytes = g.isArray && elemSize(g.type) === 1;
+      const bytes = isObject(g.type) || (g.isArray && elemSize(g.type) === 1);
       const values: string[] = [];
-      for (let i = 0; i < g.size; i++) {
+      for (let i = 0; i < (isObject(g.type) ? STRING_BYTES : g.size); i++) {
         values.push(String(g.initValues[i] ?? 0));
       }
       this.emit(`  ${bytes ? '.byte' : '.word'} ${values.join(', ')}`);
       if (bytes) this.emit('.align 2');
     }
-    for (const s of program.stringLiterals) {
+    for (const name of stringReturns) {
+      this.emit(`_sret_${name}:`);
+      this.emit(`  .byte ${new Array(STRING_BYTES).fill(0).join(', ')}`);
+    }
+    for (const s of strings) {
       this.emit(`${s.label}:`);
       this.emit(`  .asciz ${s.raw}`);
     }
@@ -1222,26 +1512,31 @@ class CodeGenerator {
     const found = new Map<string, Slot & { declLine: number }>();
     const nextOff = { val: -8 }; // -4(s0)=ra, -8(s0)=saved s0
 
+    const incoming: number[] = [];
     for (const p of fn.params) {
-      nextOff.val -= 4;
-      const slot: Slot = { type: p.type, isArray: false, isConst: p.isConst, size: 1, offset: nextOff.val };
+      const slot: Slot = { type: p.type, isArray: false, isConst: p.isConst, size: 1 };
+      nextOff.val -= words(slot) * 4;
+      slot.offset = nextOff.val;
+      // a String arrives as an address, kept in its own word until its characters are copied
+      if (isObject(p.type)) nextOff.val -= 4;
+      incoming.push(nextOff.val);
       locals.set(p.name, slot);
       found.set(p.name, { ...slot, declLine: 0 });
     }
     this.collectLocals(fn.body, nextOff, found);
+    this.localsLow = this.tempOff = this.frameLow = nextOff.val;
 
-    const neededBytes = -nextOff.val + 8;
-    const frameSize = Math.ceil(neededBytes / 16) * 16;
     const epilogueLabel = this.newLabel(`ret_${fn.name}`);
 
-    this.emit(`fn_${fn.name}:`);
+    this.emit(`${this.inRuntime ? '_rt_' : 'fn_'}${fn.name}:`);
     this.emit('  sw ra, -4(sp)');
     this.emit('  sw s0, -8(sp)');
     this.emit('  mv s0, sp');
-    this.emit(`  li t0, ${frameSize}`);
+    const frameAt = this.lines.length;
+    this.emit('');
     this.emit('  sub sp, sp, t0');
 
-    this.debugFunctions.push({
+    if (!this.inRuntime) this.debugFunctions.push({
       name: fn.name,
       locals: [...found].map(([name, slot]) => {
         const isString = slot.type.base === 'char' && slot.type.ptr === 1;
@@ -1251,23 +1546,32 @@ class CodeGenerator {
           size: words(slot),
           isArray: slot.isArray && (words(slot) > 1 || isString),
           isString,
+          ...(slot.type.base === 'float' && slot.type.ptr === 0 ? { isFloat: true } : {}),
+          ...(isObject(slot.type) ? { isStringObject: true } : {}),
           declLine: slot.declLine,
         };
       }),
     });
 
-    // Copy a0..a7 params into stack slots, then truncate the narrow ones
-    fn.params.forEach((p, i) => this.emit(`  sw a${i}, ${locals.get(p.name)!.offset}(s0)`));
+    // Copy a0..a7 params into stack slots, then copy Strings and truncate the narrow ones
+    incoming.forEach((off, i) => this.emit(`  sw a${i}, ${off}(s0)`));
+    fn.params.forEach((p, i) => {
+      if (!isObject(p.type)) return;
+      this.emit(`  addi a0, s0, ${locals.get(p.name)!.offset}`);
+      this.emit(`  lw a1, ${incoming[i]}(s0)`);
+      this.rt('__s_copy');
+    });
     for (const p of fn.params) {
-      if (p.type.ptr > 0 || p.type.base === 'int' || p.type.base === 'uint') continue;
+      if (p.type.ptr > 0 || ['int', 'uint', 'float', 'String'].includes(p.type.base)) continue;
       const off = locals.get(p.name)!.offset;
       this.emit(`  lw a0, ${off}(s0)`);
       this.wrap(p.type);
       this.emit(`  sw a0, ${off}(s0)`);
     }
 
-    this.emit(';@B');
+    if (!this.inRuntime) this.emit(';@B');
     this.genStmt(fn.body, locals, epilogueLabel);
+    if (isObject(fn.ret)) this.rt('__s_noreturn');
 
     this.emit(`${epilogueLabel}:`);
     this.emit('  lw ra, -4(s0)');
@@ -1275,6 +1579,7 @@ class CodeGenerator {
     this.emit('  mv sp, s0');
     this.emit('  mv s0, t0');
     this.emit('  ret');
+    this.lines[frameAt] = `  li t0, ${Math.ceil((-this.frameLow + 8) / 16) * 16}`;
   }
 
   private genLoop(body: Stmt, scope: Scope, epilogueLabel: string, breakLbl: string, contLbl: string): void {
@@ -1285,9 +1590,11 @@ class CodeGenerator {
 
   private genStmt(stmt: Stmt, locals: Scope, epilogueLabel: string): void {
     const emitsNothing =
-      stmt.kind === 'case' || (stmt.kind === 'varDecl' && (!!stmt.staticLabel || (!stmt.decl.init && !stmt.decl.initList)));
+      stmt.kind === 'case' ||
+      (stmt.kind === 'varDecl' && (!!stmt.staticLabel || (!stmt.decl.init && !stmt.decl.initList && !isObject(stmt.decl.type))));
     if (stmt.line !== undefined) this.line = stmt.line;
-    if (stmt.line !== undefined && !emitsNothing) this.emit(`;@L ${stmt.line}`);
+    if (stmt.line !== undefined && !emitsNothing && !this.inRuntime) this.emit(`;@L ${stmt.line}`);
+    this.tempOff = this.localsLow;
     switch (stmt.kind) {
       case 'block': {
         const scope = stmt.noScope ? locals : new Map(locals);
@@ -1307,7 +1614,7 @@ class CodeGenerator {
       case 'if': {
         const elseLbl = this.newLabel('else');
         const endLbl = this.newLabel('endif');
-        this.genValue(stmt.cond, locals);
+        this.genCond(stmt.cond, locals);
         this.branch('beqz', stmt.elseBranch ? elseLbl : endLbl);
         this.genStmt(stmt.thenBranch, new Map(locals), epilogueLabel);
         if (stmt.elseBranch) {
@@ -1323,7 +1630,7 @@ class CodeGenerator {
         const startLbl = this.newLabel('while');
         const endLbl = this.newLabel('endwhile');
         this.emit(`${startLbl}:`);
-        this.genValue(stmt.cond, locals);
+        this.genCond(stmt.cond, locals);
         this.branch('beqz', endLbl);
         this.genLoop(stmt.body, locals, epilogueLabel, endLbl, startLbl);
         this.emit(`  j ${startLbl}`);
@@ -1338,8 +1645,9 @@ class CodeGenerator {
         this.emit(`${startLbl}:`);
         this.genLoop(stmt.body, locals, epilogueLabel, endLbl, condLbl);
         this.emit(`${condLbl}:`);
-        if (stmt.line !== undefined) this.emit(`;@L ${stmt.line}`);
-        this.genValue(stmt.cond, locals);
+        if (stmt.line !== undefined && !this.inRuntime) this.emit(`;@L ${stmt.line}`);
+        this.tempOff = this.localsLow;
+        this.genCond(stmt.cond, locals);
         this.branch('bnez', startLbl);
         this.emit(`${endLbl}:`);
         break;
@@ -1353,12 +1661,13 @@ class CodeGenerator {
         if (stmt.init) this.genStmt(stmt.init, scope, epilogueLabel);
         this.emit(`${condLbl}:`);
         if (stmt.cond) {
-          this.genValue(stmt.cond, scope);
+          this.genCond(stmt.cond, scope);
           this.branch('beqz', endLbl);
         }
         this.genLoop(stmt.body, scope, epilogueLabel, endLbl, stepLbl);
         this.emit(`${stepLbl}:`);
-        if (stmt.line !== undefined) this.emit(`;@L ${stmt.line}`);
+        if (stmt.line !== undefined && !this.inRuntime) this.emit(`;@L ${stmt.line}`);
+        this.tempOff = this.localsLow;
         if (stmt.step) {
           this.typeOf(stmt.step, scope);
           this.genExpr(stmt.step, scope);
@@ -1371,7 +1680,8 @@ class CodeGenerator {
       case 'switch': {
         const endLbl = this.newLabel('endswitch');
         const labels = new Map<Stmt, string>();
-        this.genValue(stmt.value, locals);
+        const valueType = this.genValue(stmt.value, locals);
+        if (isFloatType(valueType) || isObject(valueType)) throw this.fail('switch needs an integer value');
         let fallback = endLbl;
         for (const s of stmt.body) {
           if (s.kind !== 'case') continue;
@@ -1412,7 +1722,13 @@ class CodeGenerator {
             if (slot.isArray && slot.offset !== undefined) throw this.fail('Cannot return a local array');
           }
           this.genConverted(stmt.value, ret, locals);
-        }
+          if (isObject(ret)) {
+            this.emit('  mv a1, a0');
+            this.emit(`  la a0, _sret_${this.fn!.name}`);
+            this.rt('__s_copy');
+            this.emit(`  la a0, _sret_${this.fn!.name}`);
+          }
+        } else if (isObject(ret)) throw this.fail('return needs a value');
         this.emit(`  j ${epilogueLabel}`);
         break;
       }
@@ -1433,7 +1749,13 @@ class CodeGenerator {
     const { decl } = stmt;
     locals.set(decl.name, slot);
     if (stmt.staticLabel) return;
-    if (decl.init) {
+    if (isObject(decl.type)) {
+      if (decl.init) this.requireText(decl.init, locals);
+      this.genTempString(decl.init ? [decl.init] : [], locals);
+      this.emit('  mv a1, a0');
+      this.emit(`  addi a0, s0, ${slot.offset}`);
+      this.rt('__s_copy');
+    } else if (decl.init) {
       this.genConverted(decl.init, decl.type, locals);
       this.emit(`  sw a0, ${slot.offset}(s0)`);
     } else if (decl.initList) {
@@ -1491,8 +1813,10 @@ class CodeGenerator {
 
   private checkConvert(value: Expr, to: CType, locals: Scope): void {
     const from = this.typeOf(value, locals);
+    if (isObject(to)) return this.requireText(value, locals);
+    if (isObject(from)) throw this.fail('A String cannot be used as a number or a char array');
     if (to.ptr === 0 && from.ptr === 0) return;
-    if (to.ptr > 0 && value.kind === 'num' && value.value === 0) return;
+    if (to.ptr > 0 && value.kind === 'num' && value.value === 0 && !isFloatType(from)) return;
     if (to.ptr === 0 && to.base === 'bool') return;
     if (to.ptr !== from.ptr || to.base !== from.base) {
       throw this.fail('Type mismatch between a number, text or array');
@@ -1502,12 +1826,12 @@ class CodeGenerator {
   /** Evaluates `value` into a0, checked and truncated for a destination of type `to` */
   private genConverted(value: Expr, to: CType, locals: Scope): void {
     this.checkConvert(value, to, locals);
-    this.genValue(value, locals);
-    this.wrap(to);
+    if (isObject(to)) return this.genTempString([value], locals);
+    this.convert(this.genValue(value, locals), to);
   }
 
   private typeOf(expr: Expr, locals: Scope): CType {
-    const promote = (t: CType): CType => (t.ptr > 0 ? t : t.base === 'uint' ? UINT : INT);
+    const promote = (t: CType): CType => (t.ptr > 0 || isFloatType(t) ? t : t.base === 'uint' ? UINT : INT);
     switch (expr.kind) {
       case 'num':
         return expr.type;
@@ -1517,28 +1841,58 @@ class CodeGenerator {
         return this.slotType(this.lookup(expr.name, locals));
       case 'index':
         return this.elementType(expr.name, locals);
-      case 'cast':
+      case 'cast': {
+        const from = this.typeOf(expr.arg, locals);
+        if (isObject(expr.type) || isObject(from)) throw this.fail('A String cannot be cast');
+        if ((isFloatType(expr.type) && from.ptr > 0) || (isFloatType(from) && expr.type.ptr > 0)) {
+          throw this.fail('Cannot cast between float and a pointer');
+        }
         return expr.type;
+      }
+      case 'length':
+        if (!isObject(this.typeOf(expr.arg, locals))) throw this.fail('.length() needs a String');
+        return INT;
       case 'call': {
         const fn = this.funcs.get(expr.name);
         if (fn) return fn.ret;
+        if (expr.name === 'String') return STRING;
+        if (['abs', 'min', 'max', 'constrain'].includes(expr.name) && expr.args.some((a) => isFloatType(this.typeOf(a, locals)))) {
+          return FLOAT;
+        }
+        if (Object.hasOwn(SERIAL_IN, expr.name)) return expr.name.startsWith('Serial.readString') ? STRING : INT;
         if (expr.name.startsWith('Serial.') || expr.name === 'pinMode' || expr.name === 'digitalWrite' || expr.name === 'analogWrite' || expr.name.startsWith('delay')) {
           return { base: 'void', ptr: 0 };
         }
         return expr.name === 'millis' || expr.name === 'micros' ? UINT : INT;
       }
-      case 'unary':
+      case 'unary': {
+        const t = this.typeOf(expr.arg, locals);
+        if (isObject(t)) throw this.fail(`'${expr.op}' is not supported on a String`);
+        if (expr.op === '~' && isFloatType(t)) throw this.fail("'~' needs an integer");
         if (expr.op === '!') return INT;
-        if (expr.op === '++' || expr.op === '--') return this.typeOf(expr.arg, locals);
-        return promote(this.typeOf(expr.arg, locals));
+        if (expr.op === '++' || expr.op === '--') return t;
+        return promote(t);
+      }
       case 'assign':
         return expr.target.index
           ? this.elementType(expr.target.name, locals)
           : this.typeOf({ kind: 'var', name: expr.target.name }, locals);
       case 'binary': {
-        if (['&&', '||', '==', '!=', '<', '>', '<=', '>='].includes(expr.op)) return INT;
         const l = this.typeOf(expr.left, locals);
         const r = this.typeOf(expr.right, locals);
+        const compare = ['==', '!=', '<', '>', '<=', '>='].includes(expr.op);
+        if (isObject(l) || isObject(r)) {
+          if (expr.op === '+') return STRING;
+          const other = isObject(l) ? r : l;
+          if ((expr.op === '==' || expr.op === '!=') && (isObject(other) || isStringType(other))) return INT;
+          throw this.fail(`'${expr.op}' is not supported on a String here`);
+        }
+        if (expr.op === '&&' || expr.op === '||') return INT;
+        if (isFloatType(l) || isFloatType(r)) {
+          if (l.ptr > 0 || r.ptr > 0 || !(compare || '+-*/'.includes(expr.op))) throw this.fail(`'${expr.op}' is not supported with float`);
+          return compare ? INT : FLOAT;
+        }
+        if (compare) return INT;
         if (l.ptr > 0 || r.ptr > 0) {
           // only byte pointers need no scaling
           const p = l.ptr > 0 ? l : r;
@@ -1551,6 +1905,16 @@ class CodeGenerator {
       case 'ternary': {
         const a = this.typeOf(expr.thenExpr, locals);
         const b = this.typeOf(expr.elseExpr, locals);
+        if (isObject(a) || isObject(b)) {
+          this.requireText(expr.thenExpr, locals);
+          this.requireText(expr.elseExpr, locals);
+          if (isCharType(a) || isCharType(b)) throw this.fail('Both sides of ?: must be text');
+          return STRING;
+        }
+        if (isFloatType(a) || isFloatType(b)) {
+          if (a.ptr > 0 || b.ptr > 0) throw this.fail('Type mismatch between a number, text or array');
+          return FLOAT;
+        }
         if (a.ptr > 0 || b.ptr > 0) {
           const p = a.ptr > 0 ? a : b;
           this.checkConvert(expr.thenExpr, p, locals);
@@ -1580,7 +1944,8 @@ class CodeGenerator {
 
   private genElementAddress(name: string, index: Expr, locals: Scope): void {
     const type = this.elementType(name, locals);
-    this.genValue(index, locals);
+    const it = this.genValue(index, locals);
+    if (isFloatType(it) || isObject(it)) throw this.fail('An array index must be an integer');
     if (elemSize(type) === 4) this.emit('  slli a0, a0, 2');
     this.push();
     this.genExpr({ kind: 'var', name }, locals);
@@ -1627,7 +1992,7 @@ class CodeGenerator {
 
       case 'var': {
         const slot = this.lookup(expr.name, locals);
-        if (slot.isArray) {
+        if (slot.isArray || isObject(slot.type)) {
           this.emitAddress(slot, 'a0');
         } else if (slot.offset !== undefined) {
           this.emit(`  lw a0, ${slot.offset}(s0)`);
@@ -1646,8 +2011,12 @@ class CodeGenerator {
       }
 
       case 'cast':
+        this.convert(this.genValue(expr.arg, locals), expr.type);
+        break;
+
+      case 'length':
         this.genValue(expr.arg, locals);
-        this.wrap(expr.type);
+        this.rt('__s_len');
         break;
 
       case 'unary': {
@@ -1661,22 +2030,71 @@ class CodeGenerator {
           const target = this.genTarget(expr.arg.name, expr.arg.kind === 'index' ? expr.arg.index : undefined, locals);
           this.emit('  mv t0, a0');
           this.emit(`  ${target.byte ? 'lbu' : 'lw'} t1, 0(t0)`);
-          this.emit(`  addi a0, t1, ${delta}`);
-          this.wrap(target.type);
+          if (isFloatType(target.type)) {
+            this.push();
+            this.emit('  addi sp, sp, -4');
+            this.emit('  sw t1, 0(sp)');
+            this.emit('  mv a0, t1');
+            this.emit(`  li a1, ${floatBits(delta)}`);
+            this.rt('__f_add');
+            this.pop('t1');
+            this.pop('t0');
+          } else {
+            this.emit(`  addi a0, t1, ${delta}`);
+            this.wrap(target.type);
+          }
           this.emit(`  ${target.byte ? 'sb' : 'sw'} a0, 0(t0)`);
           if (expr.postfix) this.emit('  mv a0, t1');
           break;
         }
-        this.genValue(expr.arg, locals);
-        if (expr.op === '-') this.emit('  neg a0, a0');
+        if (expr.op === '!') {
+          this.genCond(expr.arg, locals);
+          this.emit('  seqz a0, a0');
+          break;
+        }
+        const t = this.genValue(expr.arg, locals);
+        if (expr.op === '-' && isFloatType(t)) {
+          this.emit('  li t0, -2147483648');
+          this.emit('  xor a0, a0, t0');
+        } else if (expr.op === '-') this.emit('  neg a0, a0');
         else if (expr.op === '~') this.emit('  not a0, a0');
-        else if (expr.op === '!') this.emit('  seqz a0, a0');
         break;
       }
 
       case 'assign': {
         const to = this.typeOf(expr, locals);
         const op = expr.op.slice(0, -1);
+        if (isObject(to)) {
+          if (op && op !== '+') throw this.fail(`'${expr.op}' is not supported on a String`);
+          if (!op) this.requireText(expr.value, locals);
+          this.genTarget(expr.target.name, expr.target.index, locals);
+          this.push();
+          this.genTempString([expr.value], locals);
+          this.emit('  mv a1, a0');
+          this.emit('  lw a0, 0(sp)');
+          this.rt(op ? '__s_cat' : '__s_copy');
+          this.pop('a0');
+          break;
+        }
+        if (op && isObject(this.typeOf(expr.value, locals))) throw this.fail('A String cannot be used as a number');
+        if (op && (isFloatType(to) || isFloatType(this.typeOf(expr.value, locals)))) {
+          if (!'+-*/'.includes(op) || to.ptr > 0 || this.typeOf(expr.value, locals).ptr > 0) {
+            throw this.fail(`'${expr.op}' is not supported with float`);
+          }
+          const target = this.genTarget(expr.target.name, expr.target.index, locals);
+          this.push();
+          this.convert(this.genValue(expr.value, locals), FLOAT);
+          this.push();
+          this.emit('  lw t0, 4(sp)');
+          this.emit(`  ${target.byte ? 'lbu' : 'lw'} a0, 0(t0)`);
+          this.convert(target.type, FLOAT);
+          this.pop('a1');
+          this.rt(`__f_${{ '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' }[op as '+']}`);
+          this.convert(FLOAT, target.type);
+          this.pop('t0');
+          this.emit(`  ${target.byte ? 'sb' : 'sw'} a0, 0(t0)`);
+          break;
+        }
         if (!op) this.checkConvert(expr.value, to, locals);
         else if (this.typeOf(expr.value, locals).ptr > 0 || (to.ptr > 0 && !(isStringType(to) && (op === '+' || op === '-')))) {
           throw this.fail('Arithmetic on an array or text is not supported');
@@ -1692,8 +2110,13 @@ class CodeGenerator {
           this.emit('  mv t0, t1');
           this.genOp(op, unsigned);
           this.emit('  mv t0, t2');
-        }
-        this.wrap(target.type);
+          this.wrap(target.type);
+        } else if (isFloatType(from) || isFloatType(target.type)) {
+          this.emit('  addi sp, sp, -4');
+          this.emit('  sw t0, 0(sp)');
+          this.convert(from, target.type);
+          this.pop('t0');
+        } else this.wrap(target.type);
         this.emit(`  ${target.byte ? 'sb' : 'sw'} a0, 0(t0)`);
         break;
       }
@@ -1703,9 +2126,9 @@ class CodeGenerator {
           const and = expr.op === '&&';
           const shortLbl = this.newLabel(and ? 'and_f' : 'or_t');
           const endLbl = this.newLabel(and ? 'and_e' : 'or_e');
-          this.genValue(expr.left, locals);
+          this.genCond(expr.left, locals);
           this.branch(and ? 'beqz' : 'bnez', shortLbl);
-          this.genValue(expr.right, locals);
+          this.genCond(expr.right, locals);
           this.emit('  snez a0, a0');
           this.emit(`  j ${endLbl}`);
           this.emit(`${shortLbl}:`);
@@ -1714,7 +2137,47 @@ class CodeGenerator {
           break;
         }
 
-        this.typeOf(expr, locals);
+        const result = this.typeOf(expr, locals);
+        const lt = this.typeOf(expr.left, locals);
+        const rt = this.typeOf(expr.right, locals);
+        if (isObject(result)) {
+          this.genTempString([expr.left, expr.right], locals);
+          break;
+        }
+        if (isObject(lt) || isObject(rt)) {
+          this.genTempString([expr.left], locals);
+          this.push();
+          this.genValue(expr.right, locals);
+          this.emit('  mv a1, a0');
+          this.pop('a0');
+          this.rt('__s_eq');
+          if (expr.op === '!=') this.emit('  seqz a0, a0');
+          break;
+        }
+        if (isFloatType(lt) || isFloatType(rt)) {
+          this.convert(this.genValue(expr.left, locals), FLOAT);
+          this.push();
+          this.convert(this.genValue(expr.right, locals), FLOAT);
+          this.emit('  mv a1, a0');
+          this.pop('a0');
+          const arithmetic: Record<string, string> = { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' };
+          if (expr.op in arithmetic) {
+            this.rt(`__f_${arithmetic[expr.op]}`);
+            break;
+          }
+          this.rt('__f_cmp'); // -1, 0, 1, or 2 when either side is not a number
+          if (expr.op === '==') this.emit('  seqz a0, a0');
+          else if (expr.op === '!=') this.emit('  snez a0, a0');
+          else if (expr.op === '>') {
+            this.emit('  xori a0, a0, 1');
+            this.emit('  seqz a0, a0');
+          } else if (expr.op === '>=') this.emit('  sltiu a0, a0, 2');
+          else {
+            this.emit('  addi a0, a0, 1');
+            this.emit(expr.op === '<' ? '  seqz a0, a0' : '  sltiu a0, a0, 2');
+          }
+          break;
+        }
         const l = this.genValue(expr.left, locals);
         this.push();
         const r = this.genValue(expr.right, locals);
@@ -1728,12 +2191,17 @@ class CodeGenerator {
       case 'ternary': {
         const elseLbl = this.newLabel('tern_f');
         const endLbl = this.newLabel('tern_e');
-        this.genValue(expr.cond, locals);
+        const result = this.typeOf(expr, locals);
+        const side = (e: Expr) => {
+          const t = this.genValue(e, locals);
+          if (isFloatType(result)) this.convert(t, FLOAT);
+        };
+        this.genCond(expr.cond, locals);
         this.branch('beqz', elseLbl);
-        this.genValue(expr.thenExpr, locals);
+        side(expr.thenExpr);
         this.emit(`  j ${endLbl}`);
         this.emit(`${elseLbl}:`);
-        this.genValue(expr.elseExpr, locals);
+        side(expr.elseExpr);
         this.emit(`${endLbl}:`);
         break;
       }
@@ -1755,6 +2223,22 @@ class CodeGenerator {
     };
     const fn = this.funcs.get(name);
 
+    // Non-local jumps for try/except: the buffer is an int array, three words per handler
+    if (!fn && (name === '__setjmp' || name === '__longjmp')) {
+      arity(2);
+      this.genValue(expr.args[0]!, locals);
+      this.emit('  addi sp, sp, -4');
+      this.emit('  sw a0, 0(sp)');
+      this.genValue(expr.args[1]!, locals);
+      this.emit('  slli a1, a0, 2');
+      this.emit('  lw a0, 0(sp)');
+      this.emit('  addi sp, sp, 4');
+      this.emit('  add a0, a0, a1');
+      this.usesJump = true;
+      this.emit(`  call _rt${name}`);
+      return;
+    }
+
     if (!fn && name === 'Serial.begin') {
       // Baud ignored for virtual UART
       arity(1, 2);
@@ -1767,7 +2251,11 @@ class CodeGenerator {
       const value = expr.args[0];
       if (value) {
         const t = this.genValue(value, locals);
-        if (isCharType(t)) {
+        if (isFloatType(t)) {
+          this.rt('__f_print');
+        } else if (isObject(t)) {
+          this.emit('  call _rt_uart_print_str');
+        } else if (isCharType(t)) {
           this.emit('  li t0, 0x40000088');
           this.emit('  sw a0, 0(t0)');
         } else {
@@ -1784,20 +2272,103 @@ class CodeGenerator {
       return;
     }
 
+    if (!fn && Object.hasOwn(SERIAL_IN, name)) {
+      arity(SERIAL_IN[name]!);
+      this.usesLib = true;
+      for (const arg of expr.args) {
+        const t = this.genValue(arg, locals);
+        if (isObject(t) || t.ptr > 0) throw fail(`'${name}' expects a character`);
+        this.push();
+      }
+      if (n) this.pop('a0');
+      this.rt(`__serial_${name.slice('Serial.'.length)}`);
+      if (name.startsWith('Serial.readString')) {
+        // the next call overwrites the function's return buffer
+        const off = this.newTemp();
+        this.emit('  mv a1, a0');
+        this.emit(`  addi a0, s0, ${off}`);
+        this.rt('__s_copy');
+        this.emit(`  addi a0, s0, ${off}`);
+      }
+      return;
+    }
+
+    if (!fn && name === 'String') {
+      if (n > 1) throw fail('String() with a format argument is not supported');
+      this.genTempString(expr.args, locals);
+      return;
+    }
+
+    const [cls, method] = name.split('.') as [string, string?];
+    if (method && Object.hasOwn(LIB_METHODS, cls)) {
+      arity(...LIB_METHODS[cls]![method]!);
+      this.genLibCall(cls, method, expr, locals);
+      return;
+    }
+
     if (!fn && !Object.hasOwn(BUILTINS, name)) throw fail(`Unknown function '${name}'`);
     arity(fn ? fn.params.length : BUILTINS[name]!);
 
+    const float = !fn && isFloatType(this.typeOf(expr, locals));
     expr.args.forEach((arg, i) => {
       const param = fn?.params[i];
-      if (param) this.checkConvert(arg, param.type, locals);
-      this.genValue(arg, locals);
+      if (param) this.genConverted(arg, param.type, locals);
+      else {
+        const t = this.genValue(arg, locals);
+        if (isObject(t)) throw fail(`'${name}' does not take a String`);
+        if (float) this.convert(t, FLOAT);
+        else if (isFloatType(t)) this.convert(t, INT);
+      }
       this.push();
     });
     for (let i = n - 1; i >= 0; i--) this.pop(`a${i}`);
-    this.emit(`  call ${fn ? `fn_${name}` : `_rt_${name}`}`);
+    if (float) return this.rt(`__f_${name}`);
+    this.emit(`  call ${fn ? `${this.inRuntime ? '_rt_' : 'fn_'}${name}` : `_rt_${name}`}`);
+    if (fn && isObject(fn.ret)) {
+      // the next call of the same function overwrites its return buffer
+      const off = this.newTemp();
+      this.emit('  mv a1, a0');
+      this.emit(`  addi a0, s0, ${off}`);
+      this.rt('__s_copy');
+      this.emit(`  addi a0, s0, ${off}`);
+    }
+  }
+
+  private genLibCall(cls: string, method: string, expr: Expr & { kind: 'call' }, locals: Scope): void {
+    this.usesLib = true;
+    const obj = expr.obj;
+    const num = (value: number): Expr => ({ kind: 'num', value, type: INT });
+    let fn = `__${cls === 'Wire' ? 'wire' : cls === 'Servo' ? 'servo' : 'lcd'}_${method}`;
+    let args = obj ? [num(obj.index), ...expr.args] : [...expr.args];
+    if (cls === 'Wire') {
+      if (method === 'endTransmission' && args.length === 0) args = [num(1)];
+      if (method === 'write') {
+        const t = this.typeOf(args[0]!, locals);
+        if (isObject(t) || isStringType(t)) fn = '__wire_write_str';
+      }
+    } else if (cls === 'LiquidCrystal_I2C') {
+      const [addr, cols] = obj!.args;
+      if (method === 'init') args.push(addr!, cols!);
+      if (method === 'backlight') args.push(addr!);
+    }
+    args.forEach((arg, i) => {
+      if (fn === '__lcd_print' && i === 1) this.genTempString([arg], locals);
+      else {
+        const t = this.genValue(arg, locals);
+        if (isFloatType(t)) this.convert(t, INT);
+        else if (isObject(t) && fn !== '__wire_write_str') throw this.fail(`'${cls}.${method}()' does not take a String`);
+      }
+      this.push();
+    });
+    for (let i = args.length - 1; i >= 0; i--) this.pop(`a${i}`);
+    this.rt(fn);
   }
 
   private emitRuntimeLibrary(): void {
+    if (this.usesJump) {
+      this.lines.push('_rt__setjmp:', '  sw ra, 0(a0)', '  sw sp, 4(a0)', '  sw s0, 8(a0)', '  li a0, 0', '  ret');
+      this.lines.push('_rt__longjmp:', '  lw ra, 0(a0)', '  lw sp, 4(a0)', '  lw s0, 8(a0)', '  li a0, 1', '  ret');
+    }
     this.lines.push(`
 ; --- EleclyraUno RV32IM Hardware MMIO Runtime ---
 _rt_pinMode:
@@ -1959,6 +2530,40 @@ _upi_emit:
   addi sp, sp, 48
   ret
 
+_rt___rx_avail:
+  li t0, 0x40000300
+  lw a0, 0(t0)
+  lw t1, 4(t0)
+  sub a0, a0, t1
+  ret
+
+_rt___rx_peek:
+  li t0, 0x40000300
+  lw t1, 0(t0)
+  lw t2, 4(t0)
+  li a0, -1
+  beq t1, t2, _rxp_done
+  andi t2, t2, 63
+  add t0, t0, t2
+  lw a0, 16(t0)
+  andi a0, a0, 255
+_rxp_done:
+  ret
+
+_rt___rx_take:
+  li t0, 0x40000300
+  lw t1, 4(t0)
+  addi t1, t1, 1
+  sw t1, 4(t0)
+  ret
+
+_rt___servo_us:
+  slli a0, a0, 2
+  li t0, 0x40000380
+  add t0, t0, a0
+  sw a1, 0(t0)
+  ret
+
 _rt_map:
   sub t0, a0, a1
   sub t1, a4, a3
@@ -2006,6 +2611,8 @@ export function compileArduinoCToRv32(source: string, board?: BoardCompileEnv): 
     const parser = new CParser(tokens);
     parser.parseProgram();
     const gen = new CodeGenerator();
+    const macros: Record<string, string> = board?.macros ?? {};
+    if (macros.__SDA && macros.__SCL) gen.i2cPins = [Number(macros.__SDA), Number(macros.__SCL)];
     const assembly = gen.generate(parser);
     return { ok: true, assembly, errors: [], debug: gen.debugInfo(parser) };
   } catch (err) {

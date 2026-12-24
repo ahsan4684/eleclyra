@@ -276,6 +276,8 @@ export interface ComponentTelemetry {
   latchState?: string;
   relayClosed?: boolean;
   lcdLines?: [string, string];
+  /** Picture on an OLED, character LCD or LED matrix */
+  display?: import('./protocol/display.ts').DeviceDisplay;
   logicStates?: Record<string, LogicValue>;
   scriptError?: string;
 }
@@ -316,6 +318,8 @@ export interface McuTelemetry {
 export interface FpgaTelemetry {
   compiled: boolean;
   compileErrors: Array<{ line: number; col: number; message: string }>;
+  /** Ignored or suspicious constructs and ports left unconnected */
+  compileWarnings?: Array<{ line: number; col: number; message: string }>;
   moduleName: string;
   boardProfile: FpgaBoardProfileId;
   bankAVccio: number;

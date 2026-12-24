@@ -126,27 +126,39 @@ export class CatalogSearchEngine {
   private parts: CatalogPart[];
   private namedEntries: NamedEntry[] = [];
   private byId = new Map<string, CatalogPart>();
-  private index: InstanceType<typeof FlexSearch.Index>;
+  /** Built on the first text query (or warmUp), so creating the engine costs almost nothing at startup */
+  private index: InstanceType<typeof FlexSearch.Index> | null = null;
 
   constructor(customParts?: CatalogPart[]) {
     this.parts = customParts ?? getAllCatalogParts();
-    this.index = new FlexSearch.Index({
+    for (const p of this.parts) this.byId.set(p.id, p);
+  }
+
+  /** Builds the search index now instead of on the first text query. */
+  warmUp(): void {
+    this.ensureIndex();
+  }
+
+  private ensureIndex(): InstanceType<typeof FlexSearch.Index> {
+    if (this.index) return this.index;
+    const index = new FlexSearch.Index({
       preset: 'performance',
       tokenize: 'forward',
       resolution: 5,
       cache: 128,
     });
+    this.index = index;
+    for (let i = 0; i < this.parts.length; i++) this.addToIndex(index, i, this.parts[i]!);
+    return index;
+  }
 
-    for (let i = 0; i < this.parts.length; i++) {
-      const p = this.parts[i]!;
-      this.byId.set(p.id, p);
-      if (isNamedOrArchetypePart(p)) {
-        const entry = buildNamedEntry(i, p);
-        this.namedEntries.push(entry);
-        this.index.add(i, `${entry.fullNorm} ${entry.primaryCollapsed}`);
-      } else {
-        this.index.add(i, `${p.mpn} ${p.name} ${p.valueDisplay} ${p.packageName} ${p.manufacturer}`);
-      }
+  private addToIndex(index: InstanceType<typeof FlexSearch.Index>, idx: number, p: CatalogPart): void {
+    if (isNamedOrArchetypePart(p)) {
+      const entry = buildNamedEntry(idx, p);
+      this.namedEntries.push(entry);
+      index.add(idx, `${entry.fullNorm} ${entry.primaryCollapsed}`);
+    } else {
+      index.add(idx, `${p.mpn} ${p.name} ${p.valueDisplay} ${p.packageName} ${p.manufacturer}`);
     }
   }
 
@@ -160,13 +172,7 @@ export class CatalogSearchEngine {
       const idx = this.parts.length;
       this.parts.push(p);
       this.byId.set(p.id, p);
-      if (isNamedOrArchetypePart(p)) {
-        const entry = buildNamedEntry(idx, p);
-        this.namedEntries.push(entry);
-        this.index.add(idx, `${entry.fullNorm} ${entry.primaryCollapsed}`);
-      } else {
-        this.index.add(idx, `${p.mpn} ${p.name} ${p.valueDisplay} ${p.packageName} ${p.manufacturer}`);
-      }
+      if (this.index) this.addToIndex(this.index, idx, p);
     }
   }
 
@@ -196,6 +202,7 @@ export class CatalogSearchEngine {
       };
     }
 
+    const index = this.ensureIndex();
     const qNorm = normalizeSpaced(q);
     const qColl = collapseAlnum(q);
     const qTerms = qNorm.split(' ').filter(Boolean);
@@ -224,7 +231,7 @@ export class CatalogSearchEngine {
       const seenIdx = new Set<number>();
       for (const s of scored) seenIdx.add(s.order);
       const flexLimit = Math.min(limit, 80);
-      const rawRes = this.index.search(qNorm || q, {
+      const rawRes = index.search(qNorm || q, {
         limit: flexLimit,
         suggest: scored.length === 0,
       }) as unknown;

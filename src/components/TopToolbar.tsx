@@ -1,6 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { ProblemsButton } from './ProblemsPanel.tsx';
+import { openHelp } from '../help/events.ts';
+import { useLessons } from '../lessons/lessonsStore.ts';
 
+const ImportNetlistModal = lazy(() => import('./ImportNetlistModal.tsx').then((m) => ({ default: m.ImportNetlistModal })));
 const AnalysisPanel = lazy(() => import('./AnalysisPanel.tsx').then((m) => ({ default: m.AnalysisPanel })));
 const ExportShareModal = lazy(() => import('./ExportShareModal.tsx').then((m) => ({ default: m.ExportShareModal })));
 import {
@@ -36,6 +39,7 @@ import { parseCircuitFile, serializeCircuitFile, type CircuitCameraSchema } from
 
 interface TopToolbarProps {
   onOpenShortcuts: () => void;
+  onOpenBreadboard: () => void;
   getCamera: () => CircuitCameraSchema | undefined;
   setCamera: (cam: CircuitCameraSchema) => void;
 }
@@ -55,12 +59,12 @@ const LABEL = 'sr-only 2xl:not-sr-only';
 const GROUP = 'flex items-center gap-0.5 rounded-lg border border-slate-700/70 bg-slate-900/75 p-0.5';
 const ICON_BTN = 'rounded-md p-1.5 text-slate-300 transition hover:bg-slate-800';
 
-export function TopToolbar({ onOpenShortcuts, getCamera, setCamera }: TopToolbarProps) {
+export function TopToolbar({ onOpenShortcuts, onOpenBreadboard, getCamera, setCamera }: TopToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
-  const [tool, setTool] = useState<'analysis' | 'share' | null>(null);
+  const [tool, setTool] = useState<'analysis' | 'share' | 'netlist' | null>(null);
 
   // Below 1280px Logic and Files move into "More"; below 640px so do most other buttons
   const roomy = useMediaQuery('(min-width: 1280px)');
@@ -484,17 +488,27 @@ export function TopToolbar({ onOpenShortcuts, getCamera, setCamera }: TopToolbar
                 'aria-label': 'Workbench',
                 title: 'Workbench: solder real packages onto boards and probe them',
               })}
+              {item('Breadboard view', CircuitBoard, onOpenBreadboard, {
+                title: 'See this circuit built on a breadboard',
+              })}
+              {item('Lessons', HelpCircle, () => useLessons.getState().setOpen(true), {
+                title: 'Guided example circuits',
+              })}
               {item('Analyze circuit', Activity, () => setTool('analysis'), {
                 title: 'DC operating point, sweeps, frequency response and spectrum',
               })}
               {item('Share & export', Download, () => setTool('share'), {
                 title: 'Share link, parts list, SPICE netlist and schematic image',
               })}
+              {item('Import netlist', Upload, () => setTool('netlist'), {
+                title: 'Import SPICE or Wokwi files, export to KiCad',
+              })}
               <div className="my-1 border-t border-slate-800" />
               {item('Download .circuit.json', Download, handleExport, { title: 'Save / Download .circuit.json' })}
               {item('Load .circuit.json', Upload, () => fileInputRef.current?.click(), {
                 title: 'Load .circuit.json (or drag & drop onto canvas)',
               })}
+              {item('User guide', HelpCircle, () => openHelp(), { title: 'User guide (F1)' })}
               {item('Shortcuts & help', HelpCircle, onOpenShortcuts, { title: 'Shortcuts & Engine Guide' })}
             </div>
           )}
@@ -511,6 +525,14 @@ export function TopToolbar({ onOpenShortcuts, getCamera, setCamera }: TopToolbar
       <Suspense fallback={null}>
         {tool === 'analysis' && <AnalysisPanel open onClose={() => setTool(null)} />}
         {tool === 'share' && <ExportShareModal open onClose={() => setTool(null)} />}
+        {tool === 'netlist' && (
+          <ImportNetlistModal
+            open
+            onClose={() => setTool(null)}
+            onImport={importDocument}
+            getDocument={() => useCircuitStore.getState().document}
+          />
+        )}
       </Suspense>
       <FilesModal
         open={filesOpen}

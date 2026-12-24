@@ -49,6 +49,19 @@ export function evaluateVaractorCapacitance(comp: PlacedComponent, vdPrev: numbe
 }
 
 /**
+ * Varactor DC conduction: the junction conducts forward like a silicon diode
+ * (about 20 mA at 0.7 V). Reverse behaviour is the capacitance model above.
+ */
+export function evaluateVaractorConduction(
+  comp: PlacedComponent,
+  vd: number,
+): { id: number; gd: number } {
+  void comp;
+  const ev = evaluateDiode(vd, { vf: 0.7, rs: 1.0, n: 1.0, isZener: false, vz: 0 });
+  return { id: ev.id, gd: ev.gd };
+}
+
+/**
  * Evaluates Photodiode (Shockley junction - illuminance photocurrent).
  */
 export function evaluatePhotodiode(comp: PlacedComponent, vd: number): { id: number; gd: number } {

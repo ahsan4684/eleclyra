@@ -14,6 +14,9 @@ const engine = new CatalogSearchEngine();
 if (typeof self !== 'undefined' && typeof self.postMessage === 'function') {
   self.postMessage({ type: 'ready', totalCount: engine.getTotalCount() } satisfies CatalogWorkerOut);
 
+  // Index right after 'ready' so the first keystroke does not pay for it
+  setTimeout(() => engine.warmUp(), 0);
+
   self.onmessage = (ev: MessageEvent<CatalogWorkerIn>) => {
     const msg = ev.data;
     if (msg.type === 'register_parts') {

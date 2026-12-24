@@ -66,6 +66,20 @@ export function routeLesson(components: PlacedComponent[], nets: string[][]): Wi
   };
   const foreign = (s: Set<number>, net: number) => [...s].some((n) => n !== net);
 
+  // Keep the first step out of every wired pin free: other nets may only cross it, never turn or run along it
+  components.forEach((c, i) => {
+    const b = boxes[i]!;
+    for (const p of getAllWorldPins(c)) {
+      const net = netOf.get(`${c.id}.${p.pinId}`);
+      if (net === undefined) continue;
+      const dx = p.x <= b.x0 ? -G : p.x >= b.x1 ? G : 0;
+      const dy = dx !== 0 ? 0 : p.y <= b.y0 ? -G : p.y >= b.y1 ? G : 0;
+      if ((dx === 0 && dy === 0) || pinNet.has(key(p.x + dx, p.y + dy))) continue;
+      const u = use(p.x + dx, p.y + dy);
+      (dx !== 0 ? u.h : u.v).add(net);
+    }
+  });
+
   const wires: WireSegment[] = [];
 
   nets.forEach((net, ni) => {

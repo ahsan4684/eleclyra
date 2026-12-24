@@ -11,6 +11,7 @@ import { countComponentBranches } from '../engine/mna/parametricStamp.ts';
 import { isBuiltinAnalogDevice } from '../engine/models/builtinAnalogDevices.ts';
 import { isBuiltinDigitalDevice } from '../engine/models/builtinDigitalDevices.ts';
 import { compileNetlist } from '../engine/netlist.ts';
+import { controlledModel } from '../engine/sources/stamp.ts';
 import type { CircuitDocument, CompiledNetlist, ComponentType, PlacedComponent } from '../engine/types.ts';
 
 /** Largest MNA matrix an analysis will build (dense solver: cost grows with the cube of this). */
@@ -165,6 +166,8 @@ export function acUnsupportedParts(p: Prepared): PartNote[] {
       reason = 'digital part, no small-signal model';
     } else if (isCodeCustomIc(p, c)) {
       reason = 'script / Verilog custom IC, no small-signal model';
+    } else if (controlledModel(c) || devId === 'src_behavioral') {
+      reason = '';
     } else if (devId && isBuiltinAnalogDevice(devId)) {
       reason = 'named module or IC with behavioural model only';
     } else if (!AC_SUPPORTED_TYPES.has(c.type)) {

@@ -151,6 +151,18 @@ const BOARDS: Record<string, BoardPinout> = {
     left: 'd1|D1/TX|1 d0|D0/RX|0 rst|RST gnd|GND d2|D2|2 d3|D3~|3 d4|D4|4 d5|D5~|5 d6|D6~|6 d7|D7|7 d8|D8|8 d9|D9~|9 d10|D10~|10 d11|D11/MOSI|11 d12|D12/MISO|12',
     right: 'vin|VIN gnd2|GND rst2|RST 5v|5V a7|A7 a6|A6 a5|A5/SCL|19|5 a4|A4/SDA|18|4 a3|A3|17|3 a2|A2|16|2 a1|A1|15|1 a0|A0|14|0 aref|AREF 3v3|3V3 d13|D13/LED|13',
   },
+  // 5 V / 16 MHz Pro Mini; A4-A7 are the inboard holes
+  arduino_pro_mini: {
+    arch: 'avr_nano',
+    left: 'd1|TXO/D1|1 d0|RXI/D0|0 rst|RST gnd|GND d2|D2|2 d3|D3~|3 d4|D4|4 d5|D5~|5 d6|D6~|6 d7|D7|7 d8|D8|8 d9|D9~|9 a4|A4/SDA|18|4 a5|A5/SCL|19|5',
+    right: 'vin|RAW gnd2|GND rst2|RST 5v|VCC a3|A3|17|3 a2|A2|16|2 a1|A1|15|1 a0|A0|14|0 d13|D13/LED|13 d12|D12/MISO|12 d11|D11/MOSI|11 d10|D10~|10 a6|A6 a7|A7',
+  },
+  wemos_d1_mini: {
+    arch: 'esp8266',
+    left: 'rst|RST a0|A0|17|0 d0|D0/16|16 d5|D5/SCK|14 d6|D6/MISO|12 d7|D7/MOSI|13 d8|D8/CS|15 3v3|3V3',
+    right: 'tx|TX|1 rx|RX|3 d1|D1/SCL|5 d2|D2/SDA|4 d3|D3/0|0 d4|D4/LED|2 gnd|GND 5v|5V',
+    macros: { LED_BUILTIN: 2 },
+  },
   arduino_mega: {
     arch: 'avr_mega',
     left: 'rst|RST 3v3|3V3 5v|5V gnd|GND gnd2|GND vin|VIN a0|A0|14|0 a1|A1|15|1 a2|A2|16|2 a3|A3|17|3 a4|A4|18|4 a5|A5|19|5 a6|A6 a7|A7 a8|A8 a9|A9 a10|A10 a11|A11 a12|A12 a13|A13 a14|A14 a15|A15 d22|D22 d24|D24 d26|D26 d28|D28 d30|D30 d32|D32 d34|D34 d36|D36 d38|D38 d40|D40 d42|D42 d44|D44~ d46|D46~ d48|D48 d50|D50/MISO d52|D52/SCK 5v2|5V gnd3|GND',

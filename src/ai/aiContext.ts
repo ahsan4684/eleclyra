@@ -52,7 +52,7 @@ export const RULES = `Rules for the circuit:
 - Use parts that exist; if something is missing, use the nearest basic part and say so in "explanation".
 
 Rules for microcontroller code (language "c", Arduino style, runs on a small 32-bit integer compiler):
-- Integer maths only (no float/double, no structs, no classes, no libraries such as Wire or SPI: bit-bang buses with digitalWrite/digitalRead).
+- Integers, float and a basic String (literals, +, +=, ==, !=, length(), print, String(number)); no double, no structs, no classes, no libraries such as Wire or SPI: bit-bang buses with digitalWrite/digitalRead).
 - Available: pinMode, digitalWrite, digitalRead, analogRead, analogWrite, delay, delayMicroseconds, millis, micros, map, constrain, min, max, abs, Serial.begin/print/println, HIGH, LOW, INPUT, OUTPUT, INPUT_PULLUP, LED_BUILTIN.
 - Pin names are the ones printed on the board's pin labels, for example D13, A0, PA8, IO23, P1_0 (or plain numbers on Arduino boards).
 - Write setup() and loop(). Print progress with Serial.println so the user can follow it in the Console tab.

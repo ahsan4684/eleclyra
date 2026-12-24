@@ -902,7 +902,7 @@ export const View3D = forwardRef<View3DHandle>(function View3D(_props, ref) {
       {gfx && free && (
         <div
           className="pointer-events-none absolute z-20 flex flex-col justify-between gap-2 py-1.5"
-          style={{ left: free.x, top: free.y, width: free.width, height: free.height }}
+          style={{ left: free.x, top: free.y, width: free.width, height: free.height, paddingTop: free.width < 520 ? 48 : undefined }} // clears the Parts / Edit buttons on phones
         >
           <div className="glass-panel pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-0.5 self-center rounded-2xl border border-cyan-500/30 px-1.5 py-1 text-[11px] shadow-lg">
             <span className="px-1.5 font-bold tracking-wider text-cyan-300">3D</span>

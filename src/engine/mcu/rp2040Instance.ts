@@ -331,6 +331,9 @@ export class Rp2040McuInstance extends SketchCapableMcu {
   protected stepNative(dtSec: number): void {
     if (!this.compiledOk) return;
     this.uart.now += dtSec;
+    // One byte per step, only once the program has enabled the receiver (UARTCR.UARTEN | RXE)
+    const rxUart = this.rp2040.uart[0]!;
+    if (this.rxPending.length > 0 && (rxUart.readUint32(0x30) & 0x201) === 0x201) rxUart.feedByte(this.rxPending.shift()!);
     const cycleNanos = 1e9 / this.freqHz;
     const targetCycles = Math.max(1, Math.min(36_000, Math.round(dtSec * this.freqHz)));
     const stopAt = this.rp2040.core.cycles + targetCycles;

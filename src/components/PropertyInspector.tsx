@@ -5,6 +5,7 @@ import { getComponentDef } from '../engine/catalog.ts';
 import { serializeCustomIcFile } from '../engine/customIc/packager.ts';
 import { isMcuComponentType } from '../engine/mcu/registry.ts';
 import { liveSimRef, useCircuitStore } from '../store/circuitStore.ts';
+import { DeviceDisplayPanel } from './DeviceDisplayPanel.tsx';
 import { DmmPanel } from './DmmPanel.tsx';
 
 /** Keeps what is typed as text until Enter or leaving the field, so "-5", "0.5" or "4e3" can be entered */
@@ -289,7 +290,9 @@ export function PropertyInspector() {
                   </div>
                 )}
 
-                {tel.lcdLines && (
+                {tel.display && <DeviceDisplayPanel display={tel.display} />}
+
+                {tel.lcdLines && !tel.display && (
                   <div className="rounded border border-cyan-500/30 bg-slate-950/85 px-2 py-1.5 font-mono text-[11px] leading-snug text-cyan-200">
                     <div className="mb-0.5 text-[9px] font-semibold tracking-wider text-slate-400 uppercase">
                       LCD DDRAM Screen

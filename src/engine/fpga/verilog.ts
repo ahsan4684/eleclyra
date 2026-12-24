@@ -1534,6 +1534,8 @@ class VerilogParser {
 
   private expect(text: string): Token {
     const t = this.peek();
+    if (t.text === 'inside') this.fail(t, "'inside' is not supported: compare with == and ||");
+    if (t.text === "'") this.fail(t, "Size and type casts (8'(x)) are not supported");
     if (t.text !== text) this.fail(t, `Expected '${text}', got '${t.text || 'EOF'}'`);
     return this.next();
   }
@@ -2768,11 +2770,24 @@ class VerilogParser {
         if (param !== undefined) {
           const type = this.paramTypes.get(t.text)!;
           const literal: ExprNode = { kind: 'literal', value: param, width: type.w, signed: type.s };
-          // bit of a parameter: `PATTERN[i]`
+          // bit or part of a parameter: `PATTERN[i]`, `PATTERN[7:4]`
           if (this.match('[')) {
-            const bit = this.parseExpr();
+            const first = this.parseExpr();
+            if (this.match(':')) {
+              const msb = this.constValue(first, t);
+              const lsb = this.constValue(this.parseExpr(), t);
+              this.expect(']');
+              const width = Math.abs(msb - lsb) + 1;
+              // checked before BigInt.asUintN, which would allocate "width" bits for a negative parameter
+              if (!(width <= MAX_VECTOR_BITS)) this.fail(t, `Part-select width must be 1 to ${MAX_VECTOR_BITS}`);
+              const bits = BigInt.asUintN(width, BigInt(param) >> BigInt(Math.max(0, Math.min(msb, lsb))));
+              return { kind: 'literal', value: Number(bits), width };
+            }
             this.expect(']');
-            return { kind: 'binary', op: '&', left: { kind: 'binary', op: '>>', left: literal, right: bit }, right: { kind: 'literal', value: 1, width: 1 } };
+            const shifted: ExprNode = { kind: 'binary', op: '>>', left: literal, right: first };
+            const one: ExprNode = { kind: 'literal', value: 1, width: 1 };
+            // the reduction makes the result exactly one bit wide
+            return { kind: 'unary', op: '|', arg: { kind: 'binary', op: '&', left: shifted, right: one } };
           }
           return literal;
         }
@@ -2791,11 +2806,14 @@ class VerilogParser {
         }
       }
       const name = local ?? t.text;
-      if (!this.signals.has(name)) this.fail(t, `Undeclared signal '${t.text}'`);
+      if (!this.signals.has(name)) {
+        this.fail(t, this.peek().text === '(' ? `Unknown function '${t.text}' (declare functions above their first use)` : `Undeclared signal '${t.text}'`);
+      }
       if (this.peek().text === '.') this.fail(t, 'Hierarchical names are not supported');
       return this.parseSelect(name, t);
     }
 
+    if (t.text === '<<' || t.text === '>>') this.fail(t, 'Streaming concatenations ({<<{...}}) are not supported');
     return this.fail(t, `Unexpected token '${t.text || 'EOF'}'`);
   }
 

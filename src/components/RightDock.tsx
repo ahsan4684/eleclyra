@@ -1,12 +1,12 @@
 import { lazy, Suspense, type ReactNode } from 'react';
 import { PanelRightClose, SlidersHorizontal } from 'lucide-react';
 import { useCircuitStore, type RightTab } from '../store/circuitStore.ts';
-import { AiAssistantPanel } from './AiAssistantPanel.tsx';
 import { PropertyInspector } from './PropertyInspector.tsx';
 import { RegisterInspector } from './RegisterInspector.tsx';
 import { COMPACT_QUERY, useMediaQuery, WIDE_QUERY } from './useMediaQuery.ts';
 
 const CodeStudioPanel = lazy(() => import('./CodeStudioPanel.tsx'));
+const AiAssistantPanel = lazy(() => import('./AiAssistantPanel.tsx').then((m) => ({ default: m.AiAssistantPanel })));
 
 const LABELS: Record<RightTab, string> = { inspector: 'Inspector', code: 'Code', ai: 'AI', regs: 'Regs' };
 
@@ -117,7 +117,18 @@ export function RightDock({ onAiApplied }: { onAiApplied: () => void }) {
             <CodeStudioPanel />
           </Suspense>,
         )}
-        {panel('ai', <AiAssistantPanel onApplied={onAiApplied} />)}
+        {panel(
+          'ai',
+          <Suspense
+            fallback={
+              <aside className="glass-panel flex items-center justify-center rounded-xl text-xs text-slate-400">
+                Loading AI assistant...
+              </aside>
+            }
+          >
+            <AiAssistantPanel onApplied={onAiApplied} />
+          </Suspense>,
+        )}
         {panel('regs', <RegisterInspector />)}
       </div>
     </div>

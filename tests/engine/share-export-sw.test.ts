@@ -8,7 +8,7 @@ const source = readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf
 type Handler = (event: unknown) => void;
 const path = (key: string | { url: string }) => new URL(typeof key === 'string' ? key : key.url, ORIGIN).pathname;
 
-function startWorker(site: Record<string, { body: string; type: string }>) {
+function startWorker(site: Record<string, { body: string; type: string }>, base = '/') {
   const store = new Map<string, { body: string; init: ResponseInit }>();
   const network = { online: true, calls: [] as string[] };
   const fakeFetch = async (input: string | { url: string }) => {
@@ -16,7 +16,7 @@ function startWorker(site: Record<string, { body: string; type: string }>) {
     network.calls.push(p);
     if (!network.online) throw new TypeError('offline');
     // like a single-page server: unknown paths return the app page
-    const file = site[p] ?? site['/']!;
+    const file = site[p] ?? site[base]!;
     return new Response(file.body, { headers: { 'content-type': file.type } });
   };
   const put = async (key: string | { url: string }, res: Response) => {
@@ -34,7 +34,7 @@ function startWorker(site: Record<string, { body: string; type: string }>) {
   };
   const handlers: Record<string, Handler> = {};
   const self = {
-    location: { origin: ORIGIN },
+    location: { origin: ORIGIN, href: `${ORIGIN}${base}sw.js` },
     addEventListener: (name: string, fn: Handler) => void (handlers[name] = fn),
     skipWaiting: async () => undefined,
     clients: { claim: async () => undefined },
@@ -105,6 +105,19 @@ describe('service worker', () => {
     const sw = startWorker(build('aaaaaaaa'));
     await sw.get('/assets/gone-zzzzzzzz.js');
     expect(sw.store.has('/assets/gone-zzzzzzzz.js')).toBe(false);
+  });
+
+  it('works from a sub-folder such as /eleclyra/', async () => {
+    const under = Object.fromEntries(
+      Object.entries(build('aaaaaaaa')).map(([p, f]) => [`/eleclyra${p}`, { ...f, body: f.body.replaceAll('/assets/', '/eleclyra/assets/') }]),
+    );
+    const sw = startWorker(under, '/eleclyra/');
+    await sw.install();
+    for (const p of Object.keys(under)) expect([...sw.store.keys()]).toContain(p);
+    sw.network.online = false;
+    expect(await sw.get('/eleclyra/', 'navigate')).toContain('index-aaaaaaaa');
+    expect(await sw.get('/eleclyra/assets/worker-aaaaaaaa.js')).toBe('1');
+    expect(await sw.get('/another-project/')).toBeNull();
   });
 
   it('leaves other sites and POST requests alone', async () => {

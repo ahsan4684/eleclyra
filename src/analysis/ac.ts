@@ -32,7 +32,9 @@ import {
   evaluatePhotodiode,
   evaluateTunnelDiode,
   evaluateVaractorCapacitance,
+  evaluateVaractorConduction,
 } from '../engine/models/semiconductors.ts';
+import { behaviouralExpr, controlledModel } from '../engine/sources/stamp.ts';
 import type { CircuitDocument, PlacedComponent } from '../engine/types.ts';
 import { ComplexSystem } from './complex.ts';
 import {
@@ -169,6 +171,50 @@ export function linearise(p: Prepared, op: DcSolution, sourceId: string): Linear
       }
     };
 
+    const controlled = controlledModel(comp);
+    if (controlled) {
+      const { k, gIn, output } = controlled;
+      const [pos, neg, cp, cn] = [n('pos'), n('neg'), n('cp'), n('cn')];
+      G(cp, cn, gIn);
+      if (output === 'voltage') {
+        branch(pos, neg, 0, 0).controls.push({ node: cp, coeff: -k }, { node: cn, coeff: k });
+      } else {
+        G(pos, neg, 1e-8);
+        addJ(pos, cp, -k);
+        addJ(pos, cn, k);
+        addJ(neg, cp, k);
+        addJ(neg, cn, -k);
+      }
+      continue;
+    }
+    if (comp.props.deviceId === 'src_behavioral') {
+      // Partial derivatives of the formula around the operating point
+      const [pos, neg, in1, in2] = [n('pos'), n('neg'), n('in1'), n('in2')];
+      const fn = behaviouralExpr(comp);
+      const f = (a: number, b: number) => {
+        const y = typeof fn === 'string' ? 0 : fn(a, b, 0);
+        return Number.isFinite(y) ? y : 0;
+      };
+      const [v1, v2] = [v('in1') - v('neg'), v('in2') - v('neg')];
+      const d1 = slope((x) => f(x, v2), v1);
+      const d2 = slope((x) => f(v1, x), v2);
+      const controls = [
+        { node: in1, coeff: -d1 },
+        { node: in2, coeff: -d2 },
+        { node: neg, coeff: d1 + d2 },
+      ];
+      if (comp.props.output === 'current') {
+        G(pos, neg, 1e-8);
+        for (const c of controls) {
+          addJ(pos, c.node, c.coeff);
+          addJ(neg, c.node, -c.coeff);
+        }
+      } else {
+        branch(pos, neg, 0, 1e-6).controls.push(...controls);
+      }
+      continue;
+    }
+
     switch (comp.type) {
       case 'resistor':
         resistor('a', 'b', Math.max(0.01, num('resistance', 220)));
@@ -192,7 +238,7 @@ export function linearise(p: Prepared, op: DcSolution, sourceId: string): Linear
         break;
       }
       case 'varactor':
-        G(n('a'), n('k'), 1e-9);
+        G(n('a'), n('k'), 1e-9 + evaluateVaractorConduction(comp, v('a') - v('k')).gd);
         model.c.push({ a: n('a'), b: n('k'), c: evaluateVaractorCapacitance(comp, v('a') - v('k')), esr: 0 });
         break;
       case 'inductor':

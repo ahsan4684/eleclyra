@@ -1,5 +1,5 @@
 import { deflateRawSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { CustomIcDefinition } from '../../src/engine/customIc/types.ts';
 import { PRESET_CIRCUITS } from '../../src/engine/presets.ts';
 import type { CircuitDocument, PlacedComponent } from '../../src/engine/types.ts';
@@ -209,6 +209,16 @@ describe('schematic picture', () => {
       expect(svg.match(/<text /g)?.length ?? 0, preset.id).toBeGreaterThan(0);
       expect(svg.match(/<text /g)!.length).toBe(svg.match(/<\/text>/g)!.length);
       expect(svg.trimEnd().endsWith('</svg>')).toBe(true);
+    }
+  });
+
+  it('works in a browser, where the screen grid is a bitmap tile', () => {
+    const tile = new Proxy({}, { get: () => () => undefined, set: () => true });
+    vi.stubGlobal('OffscreenCanvas', class { getContext() { return tile; } });
+    try {
+      expect(schematicSvg(PRESET_CIRCUITS[0]!.document)).toContain('</svg>');
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

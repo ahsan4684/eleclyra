@@ -85,6 +85,9 @@ export abstract class VirtualMCU {
   abstract getMnaDrivers(comp: PlacedComponent, netlist: CompiledNetlist): MixedSignalDriver[];
   abstract getTelemetry(): McuTelemetry;
 
+  /** Bytes typed into the serial monitor, delivered to the chip's UART RX */
+  serialWrite(_text: string): void {}
+
   /**
    * Shared helper: maps a netlist pin node index to a CMOS high/low Schmitt digital level
    * scaled cleanly to the MCU core's native I/O rail (`defaultVdd`).

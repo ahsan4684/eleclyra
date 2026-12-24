@@ -76,8 +76,8 @@ export function OperatingPointTab({ doc }: TabProps) {
               p.label,
               p.vAcross === null ? '—' : formatSI(p.vAcross, 'V'),
               <span key="i" className="flex flex-col">
-                {p.pins.map((pin) => (
-                  <span key={pin.label}>
+                {p.pins.map((pin, k) => (
+                  <span key={k}>
                     {pin.label}: {formatSI(pin.current, 'A')}
                   </span>
                 ))}

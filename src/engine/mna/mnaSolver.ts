@@ -72,6 +72,8 @@ export interface MnaSolveResult {
  * Shockley diodes/LEDs/Zeners, Ebers-Moll NPN/PNP BJTs, Shichman-Hodges NMOS/PMOS,
  * relays, saturating Op-Amps, and mixed-signal CMOS pin drivers.
  */
+const TRAPZ_SAFE = new Set(['ground', 'func_gen', 'dc_source', 'resistor', 'capacitor', 'inductor']);
+
 export class MnaSolver {
   private sys = new LinearSystem(64);
   private prevVoltages = new Float64Array(0);
@@ -87,6 +89,8 @@ export class MnaSolver {
     this.prevVoltages.fill(0);
     this.capPrevV.clear();
     this.indPrevI.clear();
+    this.pState.capPrevI.clear();
+    this.pState.indPrevV.clear();
     this.bjtPrevVbe.clear();
     this.bjtPrevVbc.clear();
     this.diodePrevVd.clear();
@@ -126,6 +130,11 @@ export class MnaSolver {
       next.set(this.prevVoltages.subarray(0, Math.min(this.prevVoltages.length, nNodes)));
       this.prevVoltages = next;
     }
+
+    // Trapezoidal only for linear sine-driven circuits; switching edges would make it ring
+    this.pState.trapz =
+      components.some((c) => c.type === 'func_gen' && (c.props.waveform ?? 'sine') === 'sine') &&
+      components.every((c) => !c.props.deviceId && TRAPZ_SAFE.has(c.type));
 
     const xPrev = new Float64Array(totalDim);
     for (let n = 1; n < nNodes; n++) {
@@ -328,6 +337,11 @@ export class MnaSolver {
             }
 
             case 'potentiometer': {
+              // Saved joysticks (joy_xy) are stored as 'potentiometer' with a deviceId: hand them to their model
+              if (comp.props.deviceId === 'joy_xy') {
+                stampParametricComponent(comp, stampEnv);
+                break;
+              }
               const nA = getPinNode(comp.id, 'a');
               const nB = getPinNode(comp.id, 'b');
               const nW = getPinNode(comp.id, 'w');
@@ -683,6 +697,7 @@ export class MnaSolver {
       branchIndex,
       getPinNode,
       state: this.pState,
+      ledBrightnessByComp,
       pinCurrentsByComp,
       powerByComp,
       overloadedByComp,

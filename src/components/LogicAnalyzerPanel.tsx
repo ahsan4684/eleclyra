@@ -3,7 +3,11 @@ import { Binary, Download, Pause, Play, RotateCcw, SlidersHorizontal, Wand2, X }
 import { decodeAllProtocols } from '../engine/analyzer/protocolDecoder.ts';
 import { exportLogicCaptureToVcd } from '../engine/analyzer/vcd.ts';
 import type { DecodedProtocolPacket, LogicChannelMeta, LogicSampleEvent } from '../engine/types.ts';
-import { logicBufferRef, useCircuitStore } from '../store/circuitStore.ts';
+import { logicBufferRef, scopeBufferRef, useCircuitStore } from '../store/circuitStore.ts';
+import { downloadCsv, toCsv } from '../analysis/csv.ts';
+import { fileStem, savePng } from './instruments/exportFile.ts';
+import { logicRows, pulseInfo, withTail } from './instruments/logicMath.ts';
+import { formatHz, formatTime } from './instruments/measure.ts';
 
 interface LogicAnalyzerPanelProps {
   embedded?: boolean;
@@ -21,13 +25,6 @@ const LANE_COLORS = [
   '#22d3ee',
 ];
 
-function formatLogicTime(sec: number): string {
-  const abs = Math.abs(sec);
-  if (abs < 1e-3) return `${(sec * 1e6).toFixed(0)}µs`;
-  if (abs < 1) return `${(sec * 1e3).toFixed(2)}ms`;
-  return `${sec.toFixed(3)}s`;
-}
-
 export function LogicAnalyzerPanel({
   embedded = false,
   onPacketCountChange,
@@ -36,8 +33,12 @@ export function LogicAnalyzerPanel({
   const frozenCaptureRef = useRef<{
     channels: LogicChannelMeta[];
     samples: LogicSampleEvent[];
+    now: number;
   } | null>(null);
-  const hoverXRef = useRef<{ x: number; active: boolean }>({ x: 0, active: false });
+  const hoverXRef = useRef<{ x: number; y: number; active: boolean }>({ x: 0, y: 0, active: false });
+  const cursorsRef = useRef<{ a: number | null; b: number | null }>({ a: null, b: null });
+  const viewRef = useRef({ startT: 0, span: 1, labelW: 92, waveW: 1 });
+  const scrollRef = useRef(0);
   const selectedPacketRef = useRef<string | null>(null);
   const decodedPacketsRef = useRef<DecodedProtocolPacket[]>([]);
 
@@ -78,7 +79,7 @@ export function LogicAnalyzerPanel({
 
     let rafId = 0;
     let lastDecodeMs = 0;
-    let lastSampleCount = -1;
+    let lastSignature = '';
 
     const resize = () => {
       const r = canvas.getBoundingClientRect();
@@ -105,15 +106,19 @@ export function LogicAnalyzerPanel({
           : { channels: logicBufferRef.channels, samples: logicBufferRef.samples };
 
       const { channels, samples } = cap;
+      const now2 =
+        isFrozen && frozenCaptureRef.current
+          ? frozenCaptureRef.current.now
+          : (scopeBufferRef.frames[scopeBufferRef.frames.length - 1]?.t ?? 0);
+      const lastT = samples[samples.length - 1]?.t ?? 0;
+      // Changes on new samples, a new pin mapping, or once the lines have been idle long enough to end a frame
+      const signature = `${samples.length}|${lastT}|${now2 - lastT > 0.02}|${JSON.stringify(mapping)}`;
 
       // Refresh decoded UART / I2C / SPI packets cleanly (~6Hz or when samples grow)
-      if (
-        now - lastDecodeMs > 160 &&
-        (samples.length !== lastSampleCount || decodedPacketsRef.current.length === 0)
-      ) {
+      if (now - lastDecodeMs > 160 && signature !== lastSignature) {
         lastDecodeMs = now;
-        lastSampleCount = samples.length;
-        const decoded = decodeAllProtocols(channels, samples, mapping);
+        lastSignature = signature;
+        const decoded = decodeAllProtocols(channels, withTail(samples, now2), mapping);
         decodedPacketsRef.current = decoded;
         setPackets(decoded);
         onPacketCountChange?.(decoded.length);
@@ -177,9 +182,12 @@ export function LogicAnalyzerPanel({
       }
       const startIdx = Math.max(0, lo - 1);
 
-      // Show up to 8 most active/mapped digital channels to keep trace heights crisp
-      const visibleCount = Math.min(channels.length, 8);
+      viewRef.current = { startT: windowStartT, span, labelW, waveW };
+      // Lanes keep a readable height; the rest of the channels are reached with the mouse wheel
       const laneAreaH = Math.max(36, h - topOverlayH - 6);
+      const visibleCount = Math.min(channels.length, Math.max(1, Math.floor(laneAreaH / 20)));
+      const first = Math.min(scrollRef.current, channels.length - visibleCount);
+      scrollRef.current = first;
       const laneH = laneAreaH / visibleCount;
 
       // Top bar decoded protocol packet overlay ribbons
@@ -244,12 +252,17 @@ export function LogicAnalyzerPanel({
 
       // Draw each digital square trace lane
       for (let row = 0; row < visibleCount; row++) {
-        const ch = channels[row]!;
-        const color = LANE_COLORS[row % LANE_COLORS.length]!;
+        const bitIdx = first + row;
+        const ch = channels[bitIdx]!;
+        const color = LANE_COLORS[bitIdx % LANE_COLORS.length]!;
         const yTop = topOverlayH + 3 + row * laneH;
         const yHigh = yTop + Math.max(3, laneH * 0.2);
         const yLow = yTop + Math.max(8, laneH * 0.8);
 
+        if (bitIdx % 2) {
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.05)';
+          ctx.fillRect(0, yTop, w, laneH);
+        }
         // Subtle lane divider
         if (row > 0) {
           ctx.strokeStyle = 'rgba(30, 41, 59, 0.55)';
@@ -271,7 +284,7 @@ export function LogicAnalyzerPanel({
         ctx.lineWidth = 1.6;
         ctx.beginPath();
 
-        let prevBit = (samples[startIdx]!.bits >>> row) & 1;
+        let prevBit = (samples[startIdx]!.bits >>> bitIdx) & 1;
         let lastX = labelW;
         let lastY = prevBit === 1 ? yHigh : yLow;
         ctx.moveTo(lastX, lastY);
@@ -280,7 +293,7 @@ export function LogicAnalyzerPanel({
           const ev = samples[k]!;
           if (ev.t > latestT) break;
           const x = labelW + ((ev.t - windowStartT) / span) * waveW;
-          const bit = (ev.bits >>> row) & 1;
+          const bit = (ev.bits >>> bitIdx) & 1;
           if (bit !== prevBit) {
             ctx.lineTo(x, lastY);
             const nextY = bit === 1 ? yHigh : yLow;
@@ -294,8 +307,25 @@ export function LogicAnalyzerPanel({
         ctx.stroke();
       }
 
-      // Hover crosshair timestamp cursor
+      // Time cursors A and B
+      const { a: ta, b: tb } = cursorsRef.current;
+      ctx.font = '700 9px ui-monospace, monospace';
+      ctx.textAlign = 'left';
+      for (const [name, t] of [['A', ta], ['B', tb]] as const) {
+        if (t === null || t < windowStartT || t > latestT) continue;
+        const x = labelW + ((t - windowStartT) / span) * waveW;
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(x, topOverlayH, 1, h - topOverlayH);
+        ctx.fillText(name, x + 3, topOverlayH + 7);
+      }
+
+      // Hover cursor: time, and the pulse of the lane under the pointer
       const hc = hoverXRef.current;
+      const lines: string[] = [];
+      if (ta !== null && tb !== null) {
+        const dt = tb - ta;
+        lines.push(`ΔT ${formatTime(dt)}  ${formatHz(dt ? 1 / Math.abs(dt) : null)}`);
+      }
       if (hc.active && hc.x >= labelW) {
         const cx = Math.min(w, hc.x);
         const hoverT = windowStartT + ((cx - labelW) / waveW) * span;
@@ -306,18 +336,24 @@ export function LogicAnalyzerPanel({
         ctx.moveTo(cx, 0);
         ctx.lineTo(cx, h);
         ctx.stroke();
-
-        const tag = formatLogicTime(hoverT);
+        ctx.restore();
+        lines.push(`t ${formatTime(hoverT)}`);
+        const row = Math.floor((hc.y - topOverlayH - 3) / laneH);
+        const info = row >= 0 && row < visibleCount ? pulseInfo(samples, first + row, hoverT) : null;
+        if (info?.width != null) lines.push(`${info.level ? 'high' : 'low'} ${formatTime(info.width)}`);
+        if (info?.period) lines.push(`${formatHz(1 / info.period)}  duty ${((info.duty ?? 0) * 100).toFixed(0)} %`);
+      }
+      if (channels.length > visibleCount) lines.push(`lanes ${first + 1}-${first + visibleCount}/${channels.length} (wheel)`);
+      if (lines.length) {
+        const text = lines.join('   ');
         ctx.font = '600 10px ui-monospace, monospace';
-        const tw = ctx.measureText(tag).width + 10;
-        const bx = cx + tw + 6 > w ? cx - tw - 4 : cx + 4;
+        const tw = ctx.measureText(text).width + 10;
         ctx.fillStyle = 'rgba(6, 10, 20, 0.92)';
-        ctx.fillRect(bx, h - 18, tw, 15);
-        ctx.fillStyle = '#00f0ff';
+        ctx.fillRect(w - tw - 4, h - 18, tw, 15);
+        ctx.fillStyle = '#67e8f9';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(tag, bx + 5, h - 10);
-        ctx.restore();
+        ctx.fillText(text, w - tw + 1, h - 10);
       }
 
       ctx.restore();
@@ -344,6 +380,12 @@ export function LogicAnalyzerPanel({
     a.download = `${documentName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.vcd`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const exportCsv = () => {
+    const cap = frozen && frozenCaptureRef.current ? frozenCaptureRef.current : logicBufferRef;
+    const csv = toCsv(['time_s', ...cap.channels.map((c) => c.label)], logicRows(cap.samples, cap.channels.length));
+    downloadCsv(`${fileStem(documentName)}-logic.csv`, csv);
   };
 
   const visiblePackets =
@@ -437,6 +479,19 @@ export function LogicAnalyzerPanel({
           >
             <Download className="h-3 w-3" /> Export .vcd
           </button>
+          <button type="button" onClick={exportCsv} className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 hover:text-cyan-300" title="Export the capture as CSV">
+            CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (canvasRef.current) savePng(canvasRef.current, `${fileStem(documentName)}-logic.png`, []);
+            }}
+            className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 hover:text-cyan-300"
+            title="Save the screen as PNG"
+          >
+            PNG
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -444,6 +499,7 @@ export function LogicAnalyzerPanel({
                 frozenCaptureRef.current = {
                   channels: [...logicBufferRef.channels],
                   samples: [...logicBufferRef.samples],
+                  now: scopeBufferRef.frames[scopeBufferRef.frames.length - 1]?.t ?? 0,
                 };
                 setFrozen(true);
               } else {
@@ -642,12 +698,27 @@ export function LogicAnalyzerPanel({
             onPointerMove={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
               hoverXRef.current.x = e.clientX - r.left;
+              hoverXRef.current.y = e.clientY - r.top;
               hoverXRef.current.active = true;
             }}
             onPointerLeave={() => {
               hoverXRef.current.active = false;
             }}
-            className="block h-full w-full cursor-crosshair"
+            onClick={(e) => {
+              const v = viewRef.current;
+              const x = e.clientX - e.currentTarget.getBoundingClientRect().left;
+              if (x < v.labelW) {
+                cursorsRef.current = { a: null, b: null };
+                return;
+              }
+              const t = v.startT + ((x - v.labelW) / v.waveW) * v.span;
+              cursorsRef.current[e.shiftKey ? 'b' : 'a'] = t;
+            }}
+            onWheel={(e) => {
+              scrollRef.current = Math.max(0, scrollRef.current + Math.sign(e.deltaY));
+            }}
+            title="Click: cursor A · Shift+click: cursor B · click the labels to clear · wheel scrolls lanes"
+            className="absolute inset-0 block h-full w-full cursor-crosshair"
           />
         </div>
 
@@ -694,7 +765,7 @@ export function LogicAnalyzerPanel({
                         }`}
                       >
                         <td className="eleclyra-cell-ellipsis px-2 py-1 text-slate-400" title={pkt.details}>
-                          {formatLogicTime(pkt.tStart)}
+                          {formatTime(pkt.tStart)}
                         </td>
                         <td className="px-1.5 py-1">
                           <span className={`rounded px-1 py-0.5 text-[9px] font-bold ${badgeCls}`}>

@@ -2,21 +2,24 @@
  * Eleclyra offline support.
  *  - Page (HTML): network first, the cached copy only when the network fails or takes too long, so a new build is
  *    picked up on the next visit.
- *  - /assets/*: file names carry a content hash, so a cached copy never goes stale: cache first.
+ *  - assets/*: file names carry a content hash, so a cached copy never goes stale: cache first.
  *  - Other files of this site: network first, cache as the offline fallback.
  * Nothing else (other sites, the local compiler service, POST requests) is touched.
  * Cached responses keep their headers, so the simulation worker keeps its Content-Security-Policy offline.
  */
 const CACHE = 'eleclyra-v1';
-const SHELL = '/';
-const MANIFEST_KEY = '/__precache.json';
+/** The folder this file is served from: '/' or e.g. '/eleclyra/' on GitHub Pages. */
+const BASE = new URL('./', self.location.href).pathname;
+const SHELL = BASE;
+const ASSETS = BASE + 'assets/';
+const MANIFEST_KEY = BASE + '__precache.json';
 const NETWORK_TIMEOUT_MS = 4000;
-const EXTRA = ['/manifest.webmanifest', '/favicon.svg', '/icon-192.png', '/icon-512.png'];
+const EXTRA = ['manifest.webmanifest', 'favicon.svg', 'icon-192.png', 'icon-512.png'].map((f) => BASE + f);
 /** Hashed build files as they are written inside index.html, scripts and stylesheets. */
 const ASSET_REF = /(?:\/assets\/|\bassets\/|\.\/)([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|wasm|ttf|woff2?))/g;
 
 function assetRefs(text) {
-  return [...text.matchAll(ASSET_REF)].map((m) => '/assets/' + m[1]);
+  return [...text.matchAll(ASSET_REF)].map((m) => ASSETS + m[1]);
 }
 
 const isHtml = (res) => (res.headers.get('content-type') || '').includes('text/html');
@@ -63,7 +66,7 @@ async function prune(cache, current) {
   const keep = new Set([...current, ...previous]);
   for (const request of await cache.keys()) {
     const path = new URL(request.url).pathname;
-    if (path.startsWith('/assets/') && !keep.has(path)) await cache.delete(request);
+    if (path.startsWith(ASSETS) && !keep.has(path)) await cache.delete(request);
   }
   await cache.put(MANIFEST_KEY, new Response(JSON.stringify({ current, previous }), { headers: { 'content-type': 'application/json' } }));
 }
@@ -94,7 +97,7 @@ self.addEventListener('activate', (event) => {
 
 async function page(event, url) {
   const cache = await caches.open(CACHE);
-  const isShell = url.pathname === SHELL || url.pathname === '/index.html';
+  const isShell = url.pathname === SHELL || url.pathname === BASE + 'index.html';
   const network = (async () => {
     const res = await fetch(event.request);
     if (isShell && storable(res) && isHtml(res)) {
@@ -152,8 +155,8 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET' || request.headers.has('range')) return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(BASE)) return;
   if (request.mode === 'navigate') event.respondWith(page(event, url));
-  else if (url.pathname.startsWith('/assets/')) event.respondWith(asset(request));
+  else if (url.pathname.startsWith(ASSETS)) event.respondWith(asset(request));
   else event.respondWith(other(request));
 });

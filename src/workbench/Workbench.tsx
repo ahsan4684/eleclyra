@@ -4,7 +4,7 @@ import { getComponentDef } from '../engine/catalog.ts';
 import type { CustomIcDefinition } from '../engine/customIc/types.ts';
 import type { PlacedComponent, PropValue } from '../engine/types.ts';
 import { useCircuitStore } from '../store/circuitStore.ts';
-import { BoardArt, PartArt, pinState } from './BenchArt.tsx';
+import { BoardArt, BridgeArt, PartArt, pinState, TraceArt, WireArt } from './BenchArt.tsx';
 import { useBenchStore } from './benchStore.ts';
 import { BOARD_LABELS, boardRect } from './boards.ts';
 import { type BenchMeter, compileBench, endpointNet, METER_ID, type MeterMode } from './compile.ts';
@@ -475,7 +475,7 @@ export default function Workbench() {
             Place on schematic
           </button>
         )}
-        <button type="button" className={`${BTN} ml-auto`} onClick={() => setOpen(false)}>
+        <button type="button" className={`${BTN} ml-auto max-lg:sticky max-lg:right-0 max-lg:!bg-slate-900`} onClick={() => setOpen(false)}>
           Close
         </button>
       </div>
@@ -545,9 +545,7 @@ export default function Workbench() {
               {doc.traces.map((t) => {
                 const a = endpointPos(doc, t.a);
                 const b = endpointPos(doc, t.b);
-                return a && b ? (
-                  <polyline key={t.id} points={[a, ...t.via, b].map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke="#d4a24c" strokeWidth={50} />
-                ) : null;
+                return a && b ? <TraceArt key={t.id} points={[a, ...t.via, b]} /> : null;
               })}
               {doc.parts.map((p) => {
                 const tel = sim?.data.componentTelemetry[p.id];
@@ -561,18 +559,12 @@ export default function Workbench() {
               {doc.bridges.map((br) => {
                 const a = model.getPad(doc, br.a);
                 const b = model.getPad(doc, br.b);
-                return a && b ? <line key={br.id} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#e2e8f0" strokeWidth={Math.min(a.w, b.w) * 0.8} strokeLinecap="round" /> : null;
+                return a && b ? <BridgeArt key={br.id} a={a} b={b} width={Math.min(a.w, b.w) * 0.8} /> : null;
               })}
               {doc.wires.map((w) => {
                 const a = endpointPos(doc, w.a);
                 const b = endpointPos(doc, w.b);
-                return a && b ? (
-                  <g key={w.id}>
-                    <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={w.color} strokeWidth={60} strokeLinecap="round" opacity={0.9} />
-                    <circle cx={a.x} cy={a.y} r={70} fill="#cbd5e1" />
-                    <circle cx={b.x} cy={b.y} r={70} fill="#cbd5e1" />
-                  </g>
-                ) : null;
+                return a && b ? <WireArt key={w.id} a={a} b={b} color={w.color} /> : null;
               })}
               {([['red', meter.red, '#ef4444'], ['black', meter.black, '#020617'], ['pending', pending, '#22d3ee']] as const).map(([name, ep, color]) => {
                 const p = ep ? endpointPos(doc, ep) : null;

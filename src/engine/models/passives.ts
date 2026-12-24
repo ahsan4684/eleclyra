@@ -50,6 +50,7 @@ export function evaluateCapacitorModel(
   vCapPrev: number,
   vTerminalDiff: number,
   alreadyFailed: boolean,
+  iCapPrev?: number,
 ): CapacitorStampEval {
   const capType = (String(comp.props.capType ?? 'mlcc') as CapacitorType) || 'mlcc';
   const baseC = Math.max(1e-12, Number(comp.props.capacitance ?? 10e-6));
@@ -95,8 +96,12 @@ export function evaluateCapacitorModel(
   }
 
   // Backward-Euler series (ESR + ideal C): Req = esr + dt/C => Geff = C / (dt + esr*C)
-  const gEff = capacitance / (dt + esr * capacitance) + gLeak;
-  const iHist = (capacitance / (dt + esr * capacitance)) * vCapPrev;
+  // With the previous current known, use trapezoidal: Req = esr + dt/(2C), no artificial damping
+  const trapz = iCapPrev !== undefined;
+  const h = trapz ? dt / 2 : dt;
+  const g = capacitance / (h + esr * capacitance);
+  const gEff = g + gLeak;
+  const iHist = g * (vCapPrev + (trapz ? (h * iCapPrev) / capacitance : 0));
 
   return {
     capacitance,
@@ -124,10 +129,11 @@ export function computeLdrResistance(comp: PlacedComponent): number {
  * Evaluates NTC/PTC Thermistor using Steinhart-Hart Beta equation including ambient/self temp.
  */
 export function computeThermistorResistance(comp: PlacedComponent, selfHeatC = 0): number {
-  const mode = String(comp.props.thermMode ?? 'ntc');
+  // the inspector writes thermType / temperatureC; thermMode / tempC are the older names
+  const mode = String(comp.props.thermType ?? comp.props.thermMode ?? 'ntc');
   const r25 = Math.max(1, Number(comp.props.r25 ?? 10_000));
   const beta = Math.max(500, Number(comp.props.beta ?? 3950));
-  const tempC = Math.max(-55, Math.min(200, Number(comp.props.tempC ?? 25) + selfHeatC));
+  const tempC = Math.max(-55, Math.min(200, Number(comp.props.temperatureC ?? comp.props.tempC ?? 25) + selfHeatC));
   const tk = tempC + 273.15;
   const t0 = 298.15;
 

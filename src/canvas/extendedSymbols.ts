@@ -1,4 +1,5 @@
 import type { ComponentDefinition, ComponentTelemetry, PlacedComponent } from '../engine/types.ts';
+import { MONO } from './theme.ts';
 
 /**
  * Renders extended IEEE/ANSI vector schematic symbols and DIP/IC blocks
@@ -38,12 +39,12 @@ export function drawExtendedComponentSymbol(
       ctx.lineTo(8, 10);
       ctx.stroke();
       ctx.fillStyle = '#34d399';
-      ctx.font = 'bold 10px ui-monospace, monospace';
+      ctx.font = `bold 10px ${MONO}`;
       ctx.textAlign = 'left';
       ctx.fillText('+', 10, -18);
       if (telemetry?.socPct !== undefined) {
         ctx.fillStyle = telemetry.socPct > 20 ? '#34d399' : '#f59e0b';
-        ctx.font = 'bold 9px ui-monospace, monospace';
+        ctx.font = `bold 9px ${MONO}`;
         ctx.textAlign = 'center';
         ctx.fillText(`${Math.round(telemetry.socPct)}%`, 0, -24);
       }
@@ -139,7 +140,7 @@ export function drawExtendedComponentSymbol(
       ctx.stroke();
       if (comp.type === 'ptc_fuse') {
         ctx.fillStyle = '#fbbf24';
-        ctx.font = 'bold 7.5px ui-monospace, monospace';
+        ctx.font = `bold 7.5px ${MONO}`;
         ctx.textAlign = 'center';
         ctx.fillText('PTC', 0, -15);
       }
@@ -171,7 +172,7 @@ export function drawExtendedComponentSymbol(
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 9px ui-monospace, monospace';
+      ctx.font = `bold 9px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(def.shortName, 0, 0);
@@ -299,10 +300,10 @@ export function drawExtendedComponentSymbol(
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#34d399';
-      ctx.font = 'bold 9.5px ui-monospace, monospace';
+      ctx.font = `bold 9.5px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.fillText('BRG', 0, -4);
-      ctx.font = '8px ui-monospace, monospace';
+      ctx.font = `8px ${MONO}`;
       ctx.fillStyle = '#94a3b8';
       ctx.fillText('AC → DC', 0, 10);
       return true;
@@ -328,7 +329,7 @@ export function drawExtendedComponentSymbol(
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 9px ui-monospace, monospace';
+      ctx.font = `bold 9px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(def.shortName, 0, 0);
@@ -359,7 +360,7 @@ export function drawExtendedComponentSymbol(
       ctx.stroke();
       ctx.restore();
       ctx.fillStyle = '#2dd4bf';
-      ctx.font = 'bold 8.5px ui-monospace, monospace';
+      ctx.font = `bold 8.5px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.fillText('OPTO', 0, -14);
       ctx.fillStyle = '#f59e0b';
@@ -384,13 +385,13 @@ export function drawExtendedComponentSymbol(
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#fdba74';
-      ctx.font = 'bold 10px ui-monospace, monospace';
+      ctx.font = `bold 10px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(def.shortName, 0, -4);
       const rpmVal = telemetry?.motorRpm ?? 0;
       ctx.fillStyle = '#00f0ff';
-      ctx.font = '8.5px ui-monospace, monospace';
+      ctx.font = `8.5px ${MONO}`;
       ctx.fillText(comp.type === 'servo_motor' ? `${rpmVal}°` : `${rpmVal} RPM`, 0, 10);
       return true;
     }
@@ -419,7 +420,7 @@ export function drawExtendedComponentSymbol(
       ctx.stroke();
 
       ctx.fillStyle = '#94a3b8';
-      ctx.font = '7.5px ui-monospace, monospace';
+      ctx.font = `7.5px ${MONO}`;
       ctx.textBaseline = 'middle';
       for (const p of def.pins) {
         if (p.dx <= -def.width / 2 + 2) {
@@ -438,7 +439,7 @@ export function drawExtendedComponentSymbol(
       }
 
       ctx.fillStyle = '#38bdf8';
-      ctx.font = 'bold 9.5px ui-monospace, monospace';
+      ctx.font = `bold 9.5px ${MONO}`;
       ctx.textAlign = 'center';
       if (comp.props.deviceId === 'ws2812b') {
         const col = String(comp.props.colorHex ?? '#00f0ff');

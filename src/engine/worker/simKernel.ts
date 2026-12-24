@@ -193,6 +193,10 @@ export class SimulationKernel {
     this.refreshMcuTelemetry();
   }
 
+  serialWrite(componentId: string, text: string): void {
+    this.mcus.get(componentId)?.serialWrite(text);
+  }
+
   flashMcu(componentId: string, code: string, mode: 'c' | 'asm', clockHz: number): void {
     const comp = this.doc.components.find((c) => c.id === componentId);
     if (!comp || !isMcuComponentType(comp.type)) return;
@@ -335,7 +339,9 @@ export class SimulationKernel {
   public chooseSubStep(totalDtSec: number): number {
     let dt = 100e-6; // 100us nominal (10 kHz)
     for (const comp of this.doc.components) {
-      if (comp.type === 'func_gen') {
+      const waveCurrent =
+        comp.type === 'current_source' && !comp.props.deviceId && !['dc', 'pwl'].includes(String(comp.props.waveform ?? 'dc'));
+      if (comp.type === 'func_gen' || waveCurrent) {
         const freq = Math.max(0.5, Number(comp.props.frequency ?? 120));
         dt = Math.min(dt, 1 / (freq * 24));
       } else if (comp.type === 'clock') {
@@ -357,9 +363,11 @@ export class SimulationKernel {
         dt = Math.min(dt, this.timer555Step(comp.id));
       }
     }
-    dt = Math.max(10e-6, Math.min(250e-6, dt));
+    // Only analog wave sources may go below 10 us (needed above ~4 kHz); digital clocks keep the floor
+    const fastWave = this.doc.components.some((c) => c.type === 'func_gen' && Number(c.props.frequency ?? 120) > 10_000);
+    dt = Math.max(fastWave ? 0.2e-6 : 10e-6, Math.min(250e-6, dt));
     if (totalDtSec < dt) {
-      dt = Math.max(1e-6, totalDtSec);
+      dt = Math.min(dt, Math.max(1e-6, totalDtSec));
     }
     return dt;
   }
@@ -411,6 +419,7 @@ export class SimulationKernel {
     let lastRelayClosed: Record<string, boolean> = {};
     let lastDmm: Record<string, DmmTelemetry> = {};
     let lastLcdLines: Record<string, [string, string]> = {};
+    let lastDisplays: Record<string, import('../protocol/display.ts').DeviceDisplay> = {};
     const lastScriptErrors: Record<string, string> = {};
 
     for (let s = 0; s < stepsNeeded; s++) {
@@ -462,6 +471,7 @@ export class SimulationKernel {
         logicByComp[k] = v;
       }
       lastLcdLines = digRes.lcdLinesByComp;
+      lastDisplays = digRes.displays;
       this.lastFpgaStates = digRes.fpgaTelemetry;
 
       // 3. Solve MNA Analog + Mixed-Signal Matrix
@@ -576,6 +586,7 @@ export class SimulationKernel {
         logicStates: logicByComp[comp.id],
         relayClosed: lastRelayClosed[comp.id],
         lcdLines: lastLcdLines[comp.id],
+        display: lastDisplays[comp.id],
         scriptError: lastScriptErrors[comp.id],
         dmm: lastDmm[comp.id],
       };

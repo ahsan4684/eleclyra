@@ -17,8 +17,11 @@ export type Expr = { line: number } & (
   | { k: 'fstr'; parts: Array<string | Expr> }
   | { k: 'bool'; v: boolean }
   | { k: 'none' }
+  /** The message of the exception being handled (for `except ... as name`) */
+  | { k: 'excmsg' }
   | { k: 'name'; id: string }
   | { k: 'list'; items: Expr[] }
+  | { k: 'dict'; items: Array<[Expr, Expr]> }
   | { k: 'attr'; obj: Expr; name: string }
   | { k: 'call'; fn: Expr; args: Expr[]; kw: Array<[string, Expr]> }
   | { k: 'index'; obj: Expr; index: Expr }
@@ -29,6 +32,13 @@ export type Expr = { line: number } & (
   | { k: 'ifexp'; cond: Expr; then: Expr; other: Expr }
 );
 
+/** One `except` clause; `types` is null for a bare `except:` */
+export interface Handler {
+  line: number;
+  types: string[] | null;
+  body: Stmt[];
+}
+
 export type Stmt = { line: number } & (
   | { k: 'expr'; value: Expr }
   | { k: 'assign'; target: Expr; value: Expr }
@@ -37,7 +47,10 @@ export type Stmt = { line: number } & (
   | { k: 'while'; cond: Expr; body: Stmt[] }
   | { k: 'for'; target: string; iter: Expr; body: Stmt[] }
   | { k: 'def'; name: string; params: string[]; body: Stmt[] }
+  | { k: 'class'; name: string; methods: Array<Extract<Stmt, { k: 'def' }>> }
   | { k: 'return'; value: Expr | null }
+  | { k: 'try'; body: Stmt[]; handlers: Handler[]; other: Stmt[]; final: Stmt[] }
+  | { k: 'raise'; type: string | null; message: Expr | null }
   | { k: 'break' }
   | { k: 'continue' }
   | { k: 'pass' }
@@ -188,11 +201,11 @@ function lex(src: string): Tok[] {
 }
 
 const UNSUPPORTED = new Set([
-  'class', 'try', 'except', 'finally', 'raise', 'with', 'lambda', 'yield', 'async', 'await', 'del', 'assert', 'nonlocal', 'match',
+  'with', 'lambda', 'yield', 'async', 'await', 'del', 'assert', 'nonlocal', 'match',
 ]);
 const KEYWORDS = new Set([
   ...UNSUPPORTED,
-  'False', 'None', 'True', 'and', 'as', 'break', 'continue', 'def', 'elif', 'else', 'for', 'from', 'global', 'if', 'import',
+  'False', 'None', 'True', 'and', 'as', 'class', 'try', 'except', 'finally', 'raise', 'break', 'continue', 'def', 'elif', 'else', 'for', 'from', 'global', 'if', 'import',
   'in', 'is', 'not', 'or', 'pass', 'return', 'while',
 ]);
 // 'match' is only a soft keyword
@@ -281,6 +294,8 @@ class Parser {
       if (this.is('else')) this.fail("'for ... else' is not supported");
       return [{ k: 'for', line, target, iter, body }];
     }
+    if (this.eat('class')) return [this.classRest(line)];
+    if (this.eat('try')) return [this.tryRest(line)];
     if (this.eat('def')) {
       const name = this.ident();
       this.expect('(');
@@ -301,6 +316,53 @@ class Parser {
       return [{ k: 'def', line, name, params, body: this.block() }];
     }
     return this.simpleLine();
+  }
+
+  private classRest(line: number): Stmt {
+    const name = this.ident();
+    if (this.eat('(')) {
+      this.eat('object');
+      if (!this.eat(')')) this.fail('Inheritance is not supported');
+    }
+    const methods: Array<Extract<Stmt, { k: 'def' }>> = [];
+    for (const s of this.block()) {
+      if (s.k === 'def') methods.push(s);
+      else if (!(s.k === 'pass' || (s.k === 'expr' && s.value.k === 'str'))) {
+        throw new PyError(s.line, 'A class can only contain methods (set attributes with self.name in __init__)');
+      }
+    }
+    return { k: 'class', line, name, methods };
+  }
+
+  private tryRest(line: number): Stmt {
+    const body = this.block();
+    const handlers: Handler[] = [];
+    while (this.is('except')) {
+      const at = this.next().line;
+      let types: string[] | null = null;
+      let name: string | null = null;
+      if (handlers.some((h) => !h.types)) this.fail("A bare 'except:' must be the last one");
+      if (!this.is(':')) {
+        if (this.eat('(')) {
+          types = [this.ident()];
+          while (this.eat(',') && !this.is(')')) types.push(this.ident());
+          this.expect(')');
+        } else types = [this.ident()];
+        if (this.eat('as')) name = this.ident();
+      }
+      const inner = this.block();
+      if (name) inner.unshift({ k: 'assign', line: at, target: { k: 'name', line: at, id: name }, value: { k: 'excmsg', line: at } });
+      handlers.push({ line: at, types, body: inner });
+    }
+    let other: Stmt[] = [];
+    if (this.is('else')) {
+      if (!handlers.length) this.fail("'else' needs an 'except' before it");
+      this.next();
+      other = this.block();
+    }
+    const final = this.eat('finally') ? this.block() : [];
+    if (!handlers.length && !final.length) throw new PyError(line, "'try' needs an 'except' or 'finally' block");
+    return { k: 'try', line, body, handlers, other, final };
   }
 
   private ifRest(line: number): Stmt {
@@ -331,6 +393,17 @@ class Parser {
       this.fail(`'${t.text}' is not supported in this MicroPython subset`);
     }
     if (this.eat('pass')) return { k: 'pass', line };
+    if (this.eat('raise')) {
+      if (this.peek().kind === 'nl' || this.is(';')) return { k: 'raise', line, type: null, message: null };
+      const type = this.ident();
+      let message: Expr | null = null;
+      if (this.eat('(') && !this.eat(')')) {
+        message = this.expr();
+        this.expect(')');
+      }
+      if (this.is('from')) this.fail("'raise ... from' is not supported");
+      return { k: 'raise', line, type, message };
+    }
     if (this.eat('break')) return { k: 'break', line };
     if (this.eat('continue')) return { k: 'continue', line };
     if (this.eat('return')) {
@@ -427,8 +500,18 @@ class Parser {
     const first = this.binary(0);
     const rest: Array<[string, Expr]> = [];
     for (;;) {
-      if (this.is('in') || this.is('is') || this.is('not')) this.fail("'in' and 'is' tests are not supported");
+      if (this.is('is')) this.fail("'is' tests are not supported");
       const t = this.peek();
+      const not = this.is('not') && this.peek(1).text === 'in';
+      if (not || this.is('in')) {
+        if (rest.length) this.fail("'in' cannot be chained with comparisons");
+        this.next();
+        if (not) this.next();
+        rest.push([not ? 'not in' : 'in', this.binary(0)]);
+        const after = this.peek().text;
+        if (['<', '>', '<=', '>=', '==', '!=', 'in', 'not', 'is'].includes(after)) this.fail("'in' cannot be chained with comparisons");
+        break;
+      }
       if (t.kind !== 'op' || !['<', '>', '<=', '>=', '==', '!='].includes(t.text)) break;
       this.next();
       rest.push([t.text, this.binary(0)]);
@@ -540,7 +623,20 @@ class Parser {
       }
       return { k: 'list', line, items };
     }
-    if (t.text === '{') this.fail('Dictionaries and sets are not supported', t);
+    if (t.text === '{') {
+      const items: Array<[Expr, Expr]> = [];
+      while (!this.eat('}')) {
+        const key = this.expr();
+        if (!this.eat(':')) this.fail('Sets are not supported', t);
+        items.push([key, this.expr()]);
+        if (this.is('for')) this.fail('Dictionary comprehensions are not supported');
+        if (!this.eat(',')) {
+          this.expect('}');
+          break;
+        }
+      }
+      return { k: 'dict', line, items };
+    }
     this.fail(`Unexpected '${t.text || 'end of line'}'`, t);
   }
 

@@ -89,6 +89,17 @@ export default defineConfig({
   },
   build: {
     target: 'esnext',
+    rolldownOptions: {
+      output: {
+        // Libraries change far less often than the app, so they get their own cacheable chunks
+        codeSplitting: {
+          groups: [
+            { name: 'emulators', test: /node_modules[\\/](rp2040js|avr8js)[\\/]/, priority: 2 },
+            { name: 'vendor', test: /node_modules[\\/](react|react-dom|scheduler|zustand|flexsearch|lucide-react|@tanstack)[\\/]/, priority: 1 },
+          ],
+        },
+      },
+    },
   },
   optimizeDeps: {
     exclude: ['monaco-editor'],

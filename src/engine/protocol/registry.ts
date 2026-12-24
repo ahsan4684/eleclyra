@@ -18,6 +18,7 @@ import { Ds18b20Device, DhtDevice } from './devices/oneWireDevices.ts';
 import { Max31855Device, Max6675Device, Mcp3008Device } from './devices/spiDevices.ts';
 import { WAVE3_BUS_FACTORIES } from './devices/wave3Bus.ts';
 import type { ProtocolContext, ProtocolDevice } from './types.ts';
+import { EXTRA_BUS_FACTORIES } from '../parts-extra/bus.ts';
 
 const FACTORIES: Record<string, (seed: string) => ProtocolDevice> = {
   bmp280: () => new BoschEnvDevice('bmp280'),
@@ -51,6 +52,7 @@ const FACTORIES: Record<string, (seed: string) => ProtocolDevice> = {
   at24c512: () => new At24Device({ sizeBytes: 65536, addrBytes: 2, pageSize: 128 }),
   fm24c64: () => new At24Device({ sizeBytes: 8192, addrBytes: 2, pageSize: 8192, writeSec: 0 }),
   ...WAVE3_BUS_FACTORIES,
+  ...EXTRA_BUS_FACTORIES,
 };
 
 export const PROTOCOL_DEVICE_IDS: ReadonlySet<string> = new Set(Object.keys(FACTORIES));

@@ -412,6 +412,24 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
     defaultClockHz: 16_000_000,
   }),
   mcuBoardDef({
+    id: 'arduino_pro_mini',
+    archetype: 'mcu_avr',
+    mcuArch: 'avr_nano',
+    name: 'Arduino Pro Mini (5V, ATmega328P)',
+    shortName: 'PRO MINI',
+    description: '5 V / 16 MHz Arduino Pro Mini running real avr8js ATmega328P emulation (no USB bridge).',
+    defaultClockHz: 16_000_000,
+  }),
+  mcuBoardDef({
+    id: 'wemos_d1_mini',
+    archetype: 'mcu_rv32',
+    mcuArch: 'esp8266',
+    name: 'Wemos D1 mini (ESP8266)',
+    shortName: 'D1 MINI',
+    description: 'Wemos/LOLIN D1 mini 3.3 V ESP8266 board (D0..D8, A0, TX/RX). Wi-Fi is not simulated.',
+    defaultClockHz: 1_500_000,
+  }),
+  mcuBoardDef({
     id: 'arduino_mega',
     archetype: 'mcu_avr',
     mcuArch: 'avr_mega',
@@ -792,7 +810,8 @@ const RAW_BUILTIN_DEVICES: Array<ComponentDefinition & { deviceId: string }> = [
   }),
   buildDipPackage({
     id: 'joy_xy',
-    archetype: 'potentiometer',
+    // not 'potentiometer': the solver stamps that archetype itself and would ignore this part's own model
+    archetype: 'comparator',
     name: 'Analog XY Joystick (KY-023)',
     shortName: 'JOY-XY',
     category: 'interface',

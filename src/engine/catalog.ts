@@ -1,6 +1,7 @@
 import { DEFAULT_FPGA_VERILOG } from './fpga/verilog.ts';
 import type { CustomIcDefinition } from './customIc/types.ts';
 import { BUILTIN_DEVICE_DEFS } from './builtinDevices.ts';
+import './parts-extra/register.ts';
 import { EXTENDED_COMPONENT_CATALOG } from './catalogExtended.ts';
 import { SOURCE_DEVICE_DEFS, upgradeCurrentSource, upgradeFunctionGenerator } from './sources/defs.ts';
 import type {

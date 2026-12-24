@@ -1,12 +1,15 @@
 import { useId, useState, type KeyboardEvent } from 'react';
-import { Activity, Binary, Columns2, Maximize2, Minimize2, X } from 'lucide-react';
+import { Activity, Binary, Columns2, LineChart, Maximize2, Minimize2, X } from 'lucide-react';
 import { useCircuitStore } from '../store/circuitStore.ts';
 import { LogicAnalyzerPanel } from './LogicAnalyzerPanel.tsx';
 import { OscilloscopePanel } from './OscilloscopePanel.tsx';
+import { SerialPlotter } from './instruments/SerialPlotter.tsx';
 
 export function BottomInstrumentsDock() {
   const baseId = useId();
   const [packetCount, setPacketCount] = useState(0);
+  // The plotter tab is local to the dock; the store only knows the two analyzers and their split view
+  const [plotter, setPlotter] = useState(false);
 
   const showDock = useCircuitStore((s) => s.showInstrumentsDock);
   const activeTab = useCircuitStore((s) => s.activeInstrumentTab);
@@ -15,10 +18,15 @@ export function BottomInstrumentsDock() {
   const logicChannels = useCircuitStore((s) => s.logicChannels);
 
   const setShowDock = useCircuitStore((s) => s.setShowInstrumentsDock);
-  const setActiveTab = useCircuitStore((s) => s.setActiveInstrumentTab);
+  const setStoreTab = useCircuitStore((s) => s.setActiveInstrumentTab);
   const setDockHeight = useCircuitStore((s) => s.setInstrumentDockHeight);
 
   if (!showDock) return null;
+
+  const setActiveTab = (tab: 'oscilloscope' | 'analyzer' | 'split') => {
+    setPlotter(false);
+    setStoreTab(tab);
+  };
 
   const activeProbesCount = probes.filter((p) => p.enabled && p.targetKey).length;
   const tabs: Array<'oscilloscope' | 'analyzer' | 'split'> = ['oscilloscope', 'analyzer', 'split'];
@@ -66,8 +74,8 @@ export function BottomInstrumentsDock() {
             type="button"
             id={`${baseId}-oscilloscope`}
             role="tab"
-            aria-selected={activeTab === 'oscilloscope'}
-            tabIndex={activeTab === 'oscilloscope' ? 0 : -1}
+            aria-selected={!plotter && activeTab === 'oscilloscope'}
+            tabIndex={!plotter && activeTab === 'oscilloscope' ? 0 : -1}
             onClick={() => setActiveTab('oscilloscope')}
             className={`eleclyra-tab flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold transition ${
               activeTab === 'oscilloscope'
@@ -86,8 +94,8 @@ export function BottomInstrumentsDock() {
             type="button"
             id={`${baseId}-analyzer`}
             role="tab"
-            aria-selected={activeTab === 'analyzer'}
-            tabIndex={activeTab === 'analyzer' ? 0 : -1}
+            aria-selected={!plotter && activeTab === 'analyzer'}
+            tabIndex={!plotter && activeTab === 'analyzer' ? 0 : -1}
             onClick={() => setActiveTab('analyzer')}
             className={`eleclyra-tab flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold transition ${
               activeTab === 'analyzer'
@@ -106,8 +114,8 @@ export function BottomInstrumentsDock() {
             type="button"
             id={`${baseId}-split`}
             role="tab"
-            aria-selected={activeTab === 'split'}
-            tabIndex={activeTab === 'split' ? 0 : -1}
+            aria-selected={!plotter && activeTab === 'split'}
+            tabIndex={!plotter && activeTab === 'split' ? 0 : -1}
             onClick={() => setActiveTab('split')}
             className={`eleclyra-tab flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold transition ${
               activeTab === 'split'
@@ -117,6 +125,19 @@ export function BottomInstrumentsDock() {
           >
             <Columns2 className="h-3.5 w-3.5" />
             <span>Dual Split</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={plotter}
+            onClick={() => setPlotter(true)}
+            className={`eleclyra-tab flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition ${
+              plotter ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <LineChart className="h-3.5 w-3.5" />
+            <span>Serial Plotter</span>
           </button>
         </div>
 
@@ -148,7 +169,13 @@ export function BottomInstrumentsDock() {
 
       {/* Dock Body: Oscilloscope / Logic Analyzer / Split Stack */}
       <div className="flex min-h-0 flex-1 flex-col">
-        {activeTab === 'oscilloscope' && (
+        {plotter && (
+          <div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
+            <SerialPlotter />
+          </div>
+        )}
+
+        {!plotter && activeTab === 'oscilloscope' && (
           <div
             role="tabpanel"
             aria-labelledby={`${baseId}-oscilloscope`}
@@ -158,7 +185,7 @@ export function BottomInstrumentsDock() {
           </div>
         )}
 
-        {activeTab === 'analyzer' && (
+        {!plotter && activeTab === 'analyzer' && (
           <div
             role="tabpanel"
             aria-labelledby={`${baseId}-analyzer`}
@@ -168,7 +195,7 @@ export function BottomInstrumentsDock() {
           </div>
         )}
 
-        {activeTab === 'split' && (
+        {!plotter && activeTab === 'split' && (
           <div
             role="tabpanel"
             aria-labelledby={`${baseId}-split`}

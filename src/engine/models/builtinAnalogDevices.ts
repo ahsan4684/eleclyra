@@ -3,6 +3,8 @@ import type { StampEnv, TelemetryEnv } from '../mna/parametricStamp.ts';
 import { stepTimer555 } from './analogIcs.ts';
 import { WAVE3_DEVICE_IDS } from '../wave3Devices.ts';
 import { stampWave3Device, updateWave3State } from './wave3Analog.ts';
+import { stampExtraDevice } from '../parts-extra/analog.ts';
+import { EXTRA_DEVICE_IDS } from '../parts-extra/defs.ts';
 
 const ANALOG_DEVICE_IDS = new Set([
   'l298n',
@@ -76,8 +78,10 @@ const PROTOCOL_SUPPLY_CURRENT: Record<string, number> = {
   dht22: 0.5e-3,
 };
 
+const lm317Regulating = (vIn: number, vAdj: number) => vAdj + 1.25 <= vIn - 1.4;
+
 export function isBuiltinAnalogDevice(deviceId: string): boolean {
-  return ANALOG_DEVICE_IDS.has(deviceId) || WAVE3_DEVICE_IDS.has(deviceId);
+  return ANALOG_DEVICE_IDS.has(deviceId) || WAVE3_DEVICE_IDS.has(deviceId) || EXTRA_DEVICE_IDS.has(deviceId);
 }
 
 /** Stamps MNA analog, power-stage, sensor, and rail loads for first-class named devices. */
@@ -86,6 +90,10 @@ export function stampBuiltinAnalogDevice(
   deviceId: string,
   env: StampEnv,
 ): boolean {
+  if (EXTRA_DEVICE_IDS.has(deviceId)) {
+    stampExtraDevice(comp, deviceId, env);
+    return true;
+  }
   if (WAVE3_DEVICE_IDS.has(deviceId)) {
     stampWave3Device(comp, deviceId, env);
     return true;
@@ -213,11 +221,23 @@ export function stampBuiltinAnalogDevice(
       const nOut = getPinNode(comp.id, 'out');
       const vIn = nodeV(nIn);
       const vAdj = nodeV(nAdj);
-      const vTarget = Math.min(Math.max(vAdj + 1.25, 1.25), Math.max(vAdj, vIn - 1.4));
       stampG(nIn, nOut, 1e-4);
       // 50uA ADJ pin bias current flowing out of ADJ node
       stampI(nIn, nAdj, 50e-6);
-      driveNorton('out', vTarget, 0.12);
+      if (lm317Regulating(vIn, vAdj)) {
+        const g = 1 / 0.12;
+        const o = nOut > 0 ? matIdx(nOut) : -1;
+        const a = nAdj > 0 ? matIdx(nAdj) : -1;
+        const i = nIn > 0 ? matIdx(nIn) : -1;
+        for (const [row, sign] of [[o, 1], [i, -1]] as const) {
+          if (row < 0) continue;
+          if (o >= 0) sys.addMatrix(row, o, sign * g);
+          if (a >= 0) sys.addMatrix(row, a, -sign * g);
+          sys.addRhs(row, sign * g * 1.25);
+        }
+      } else {
+        driveNorton('out', Math.max(vAdj, vIn - 1.4), 0.12);
+      }
       return true;
     }
 
@@ -237,6 +257,7 @@ export function stampBuiltinAnalogDevice(
           null,
           state.timer555Out.get(`${comp.id}:${ch}`) ?? false,
         );
+        stampG(getPinNode(comp.id, `rst${ch}`), nVcc, 1e-5); // RESET pulled high
         stampG(getPinNode(comp.id, `disch${ch}`), nGnd, 1 / res.rDischarge);
         driveNorton(`out${ch}`, res.outVoltage, 25);
       }
@@ -520,6 +541,21 @@ export function extractBuiltinAnalogTelemetry(
   env: TelemetryEnv,
   pinsLen: number,
 ): boolean {
+  if (EXTRA_DEVICE_IDS.has(deviceId)) {
+    env.pinCurrentsByComp[comp.id] = new Array<number>(pinsLen).fill(0);
+    env.powerByComp[comp.id] = 0.01;
+    // Output telemetry for the input-only gadgets: laser module light and vibration motor spin
+    const gnd = env.nodeVoltages[env.getPinNode(comp.id, 'gnd')] ?? 0;
+    const rel = (pin: string) => (env.nodeVoltages[env.getPinNode(comp.id, pin)] ?? 0) - gnd;
+    const powered = rel('vcc') >= 2.5;
+    if (deviceId === 'laser_ky008' && env.ledBrightnessByComp) {
+      env.ledBrightnessByComp[comp.id] = powered && rel('s') > 1.5 ? 1 : 0;
+    }
+    if (deviceId === 'vibration_motor') {
+      env.motorRpmByComp[comp.id] = powered && rel('in') > 1.5 ? 10000 : 0;
+    }
+    return true;
+  }
   if (WAVE3_DEVICE_IDS.has(deviceId)) {
     updateWave3State(comp, deviceId, env);
     env.pinCurrentsByComp[comp.id] = new Array<number>(pinsLen).fill(0);
@@ -545,6 +581,19 @@ export function extractBuiltinAnalogTelemetry(
       );
       if (converged) state.timer555Out.set(`${comp.id}:${ch}`, res.outHigh);
     }
+  }
+
+  if (deviceId === 'lm317') {
+    const vIn = nv('in');
+    const vAdj = nv('adj');
+    const vOut = nv('out');
+    const target = lm317Regulating(vIn, vAdj) ? vAdj + 1.25 : Math.max(vAdj, vIn - 1.4);
+    const iOut = (target - vOut) / 0.12;
+    const iLeak = (vIn - vOut) * 1e-4;
+    // pins: in, adj, out; positive = entering the part
+    env.pinCurrentsByComp[comp.id] = [iOut + iLeak + 50e-6, -50e-6, -(iOut + iLeak)];
+    env.powerByComp[comp.id] = Math.abs((vIn - vOut) * (iOut + iLeak));
+    return true;
   }
 
   const currents = new Array<number>(pinsLen).fill(0);

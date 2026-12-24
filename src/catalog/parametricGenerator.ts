@@ -1,6 +1,6 @@
 import { COMPONENT_CATALOG } from '../engine/catalog.ts';
 import type { ComponentCategory, ComponentType, PropValue } from '../engine/types.ts';
-import { CURATED_NAMED_PARTS } from './namedParts.ts';
+import { CURATED_NAMED_PARTS, SOURCE_NAMED_PARTS } from './namedParts.ts';
 import { getDefaultSubcategoryForType } from './taxonomy.ts';
 
 export interface CatalogPart {
@@ -102,7 +102,7 @@ export function getAllCatalogParts(): CatalogPart[] {
   const seenMpns = new Set<string>();
 
   // 1. Named Curated Catalog Parts FIRST (all MCUs, FPGAs, Sensors, Motor Drivers, Displays, 74xx/40xx, Power/Analog ICs)
-  for (const named of CURATED_NAMED_PARTS) {
+  for (const named of [...CURATED_NAMED_PARTS, ...SOURCE_NAMED_PARTS]) {
     seenMpns.add(named.mpn.toLowerCase());
     list.push({ ...named, source: 'parametric' });
   }

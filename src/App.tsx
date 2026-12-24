@@ -2,8 +2,6 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Maximize2, PanelLeftOpen, Upload, ZoomIn, ZoomOut } from 'lucide-react';
 import { BottomInstrumentsDock } from './components/BottomInstrumentsDock.tsx';
 import { ComponentPalette } from './components/ComponentPalette.tsx';
-import { CustomIcStudioModal } from './components/CustomIcStudioModal.tsx';
-import { DemoLauncherModal } from './components/DemoLauncherModal.tsx';
 import { CanvasTools } from './components/CanvasTools.tsx';
 import { DiagnosticsToasts } from './components/DiagnosticsToasts.tsx';
 import { HintBar } from './components/HintBar.tsx';
@@ -11,6 +9,10 @@ import { RightDock } from './components/RightDock.tsx';
 import { COMPACT_QUERY, useMediaQuery } from './components/useMediaQuery.ts';
 import { SchematicArea, type SchematicAreaHandle } from './components/SchematicArea.tsx';
 import { ShortcutsDialog } from './components/ShortcutsDialog.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { HelpHost } from './components/HelpHost.tsx';
+import { openHelp } from './help/events.ts';
+import { useLessons } from './lessons/lessonsStore.ts';
 import { TopToolbar } from './components/TopToolbar.tsx';
 import { parseCustomIcFile } from './engine/customIc/packager.ts';
 import { useCircuitStore } from './store/circuitStore.ts';
@@ -26,12 +28,28 @@ import { SharedLinkPrompt } from './share/SharedLinkPrompt.tsx';
 const ZOOM_BTN = 'rounded-lg p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-cyan-300';
 
 // three.js + react-three-fiber are only downloaded the first time the user opens the 3D view
+const BreadboardView = lazy(() => import('./components/BreadboardView.tsx'));
 const View3D = lazy(() => import('./view3d/View3D.tsx'));
+// Dialogs and panels download on first open, then stay mounted so their drafts survive
+const CustomIcStudioModal = lazy(() =>
+  import('./components/CustomIcStudioModal.tsx').then((m) => ({ default: m.CustomIcStudioModal })),
+);
+const DemoLauncherModal = lazy(() =>
+  import('./components/DemoLauncherModal.tsx').then((m) => ({ default: m.DemoLauncherModal })),
+);
+const LessonsPanel = lazy(() => import('./components/LessonsPanel.tsx').then((m) => ({ default: m.LessonsPanel })));
+
+function useOnceTrue(flag: boolean): boolean {
+  const [seen, setSeen] = useState(flag);
+  if (flag && !seen) setSeen(true);
+  return seen || flag;
+}
 
 export function App() {
   const schematicRef = useRef<SchematicAreaHandle>(null);
   const view3dRef = useRef<View3DHandle>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [breadboardOpen, setBreadboardOpen] = useState(false);
   const [dragOverFile, setDragOverFile] = useState(false);
 
   const viewMode = useCircuitStore((s) => s.viewMode);
@@ -42,6 +60,9 @@ export function App() {
   const compact = useMediaQuery(COMPACT_QUERY);
   const showCustomIcStudio = useCircuitStore((s) => s.showCustomIcStudio);
   const showDemoLauncher = useCircuitStore((s) => s.showDemoLauncher);
+  const studioUsed = useOnceTrue(showCustomIcStudio);
+  const demosUsed = useOnceTrue(showDemoLauncher);
+  const lessonsUsed = useOnceTrue(useLessons((s) => s.open));
   const initWorker = useCircuitStore((s) => s.initWorker);
   const importDocument = useCircuitStore((s) => s.importDocument);
 
@@ -207,7 +228,10 @@ export function App() {
         st.togglePanel('code');
       } else if (e.key.toLowerCase() === 'm') {
         st.setShowDemoLauncher(true);
-      } else if (e.key === '?' || e.key === 'F1') {
+      } else if (e.key === 'F1') {
+        e.preventDefault();
+        openHelp();
+      } else if (e.key === '?') {
         e.preventDefault();
         setShortcutsOpen(true);
       }
@@ -298,7 +322,9 @@ export function App() {
             </div>
           }
         >
-          <View3D ref={view3dRef} />
+          <ErrorBoundary variant="view3d">
+            <View3D ref={view3dRef} />
+          </ErrorBoundary>
         </Suspense>
       )}
 
@@ -307,6 +333,7 @@ export function App() {
         <div className="pointer-events-auto">
           <TopToolbar
             onOpenShortcuts={() => setShortcutsOpen(true)}
+            onOpenBreadboard={() => setBreadboardOpen(true)}
             getCamera={() => schematicRef.current?.getCamera()}
             setCamera={(cam) => schematicRef.current?.setCamera(cam)}
           />
@@ -361,6 +388,11 @@ export function App() {
           </div>
 
           {/* Right: one slot for Inspector / Code / AI / Regs */}
+          {lessonsUsed && (
+            <Suspense fallback={null}>
+              <LessonsPanel onLoaded={() => schematicRef.current?.fitToScreen()} />
+            </Suspense>
+          )}
           <RightDock onAiApplied={() => requestAnimationFrame(() => schematicRef.current?.fitToScreen())} />
         </div>
       </div>
@@ -379,11 +411,26 @@ export function App() {
       )}
 
       <DiagnosticsToasts modalOpen={showDemoLauncher || showCustomIcStudio || shortcutsOpen} />
-      <DemoLauncherModal onLoadedPreset={() => schematicRef.current?.fitToScreen()} />
-      <CustomIcStudioModal />
+      {demosUsed && (
+        <Suspense fallback={null}>
+          <DemoLauncherModal onLoadedPreset={() => schematicRef.current?.fitToScreen()} />
+        </Suspense>
+      )}
+      {studioUsed && (
+        <Suspense fallback={null}>
+          <CustomIcStudioModal />
+        </Suspense>
+      )}
       <WorkbenchHost />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-      <SharedLinkPrompt onLoaded={() => schematicRef.current?.fitToScreen()} />
+      <HelpHost />
+      {breadboardOpen && (
+        <Suspense fallback={null}>
+          <BreadboardView open onClose={() => setBreadboardOpen(false)} />
+        </Suspense>
+      )}
+      <SharedLinkPrompt
+        onLoaded={() => schematicRef.current?.fitToScreen()} />
     </div>
   );
 }

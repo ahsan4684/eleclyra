@@ -1,3 +1,4 @@
+import { attachDebugger } from '../debugger/store.ts';
 import { create } from 'zustand';
 import { applyDmmProbe, moveDmmRedLeadToJack } from '../canvas/dmmProbe.ts';
 import type { SimRenderData } from '../canvas/renderer.ts';
@@ -397,6 +398,7 @@ export interface CircuitStoreState {
   flashMcuCode: (compId: string, code: string, mode: 'c' | 'asm') => void;
   flashMcuBinary: (compId: string, firmware: FirmwareBinaryPayload) => void;
   compileFpgaCode: (compId: string, verilog: string) => void;
+  sendSerial: (compId: string, text: string) => void;
   setCompilerEndpoint: (url: string) => void;
 
   attachProbe: (channelIdx: number, targetKey: string) => void;
@@ -802,6 +804,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       simWorker = new Worker(new URL('../engine/worker.ts', import.meta.url), {
         type: 'module',
       });
+      attachDebugger(simWorker, (running) => set(running ? { running } : { running, workerLoadPct: 0, stepsPerSec: 0 }));
       simWorker.onmessage = (event: MessageEvent<WorkerOutMessage>) => {
         const msg = event.data;
         // custom IC scripts share the worker realm, so never trust the shape of what comes back
@@ -1406,6 +1409,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       }
       set({ compilerEndpoint: url });
     },
+
+    sendSerial: (componentId, text) => postWorker({ type: 'serial_write', componentId, text }),
 
     compileFpgaCode: (compId, verilog) => {
       const st = get();

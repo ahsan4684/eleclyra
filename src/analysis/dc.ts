@@ -92,7 +92,7 @@ const SWEEPABLE: Partial<Record<ComponentType, SweepParam>> = {
   resistor: { key: 'resistance', label: 'Resistance', unit: 'Ω' },
   potentiometer: { key: 'wiper', label: 'Wiper position', unit: '' },
   ldr: { key: 'lux', label: 'Light', unit: 'lx' },
-  thermistor: { key: 'tempC', label: 'Temperature', unit: '°C' },
+  thermistor: { key: 'temperatureC', label: 'Temperature', unit: '°C' },
 };
 
 export function sweepParamOf(c: PlacedComponent): SweepParam | null {

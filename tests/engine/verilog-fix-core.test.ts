@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FpgaInstance, compileVerilog } from '../../src/engine/fpga/verilog.ts';
+import { FpgaDevice } from '../../src/engine/fpga/fpgaDevice.ts';
 import type { LogicValue } from '../../src/engine/types.ts';
 
 function make(src: string): FpgaInstance {
@@ -299,5 +300,25 @@ describe('8: common constructs', () => {
     const c = compileVerilog(`module d(input clk, output reg [3:0] q); always @(posedge clk) q <= q + 1; endmodule
       module top(input clk, output [3:0] q); d u(.clk(clk), .q(q)); endmodule`);
     expect(c.ffCount).toBe(4);
+  });
+});
+
+describe('parameters, errors and dropped ports', () => {
+  it('selects bits and parts of a parameter', () => {
+    expect(comb("localparam [7:0] P = 8'hA5; assign y = {P[7:4], P[a], 3'b0};", 2)).toBe(0xa8);
+  });
+
+  it('names the unsupported construct', () => {
+    expect(errorOf("module m(input a, output [7:0] y); assign y = 8'(a); endmodule")).toMatch(/casts/);
+    expect(errorOf('module m(input a, output y); assign y = a inside {1}; endmodule')).toMatch(/'inside'/);
+    expect(errorOf('module m(input a, output y); assign y = f(a); endmodule')).toMatch(/Unknown function 'f'/);
+  });
+
+  it('warns about ports that do not fit on the board', () => {
+    const dev = new FpgaDevice({
+      id: 'f', type: 'fpga', label: 'F', x: 0, y: 0, rotation: 0,
+      props: { verilog: 'module m(input [3:0] a, output [31:0] y); assign y = a; endmodule', boardProfile: 'ice40_hx8k' },
+    });
+    expect(dev.warnings()[0]?.message).toMatch(/port bit\(s\) have no pin/);
   });
 });

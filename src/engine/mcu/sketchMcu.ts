@@ -20,7 +20,7 @@ export interface SketchBoard {
   macros: Record<string, number>;
   /** analogRead(n): n >= analogBase means channel n - analogBase, smaller n is the channel itself */
   analogBase: number;
-  /** Digital use of a number that lives on another pin (ATtiny A1..A3) */
+  /** Digital use of a number that lives on another pin (ATtiny A1..A3, Leonardo A6..A11) */
   remap?: Record<number, number>;
 }
 
@@ -32,6 +32,8 @@ const pin = (pinId: string, bit: number, adc?: number, alias?: boolean): McuPinM
   ...(alias ? { alias } : {}),
   roles: adc !== undefined ? ['gpio', 'adc'] : ['gpio', 'pwm'],
 });
+
+const NO_PIN = 95;
 
 const range = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
 const analogMacros = (count: number, base: number): Record<string, number> =>
@@ -99,17 +101,20 @@ export function sketchBoard(arch: string): SketchBoard {
     case 'avr_atmega16':
       return mightyBoard();
     case 'avr_nano': {
-      // A6/A7 are analog-only on the real board
+      // A6/A7 are analog-input only: digital use of 20/21 goes to a GPIO bit no pin is mapped to
       const b = unoBoard([pin('a6', 20, 6), pin('a7', 21, 7)], 8);
+      b.remap = { 20: NO_PIN, 21: NO_PIN };
       return b;
     }
     case 'avr_leonardo': {
       const b = unoBoard([pin('sda', 2, undefined, true), pin('scl', 3, undefined, true)]);
       // A6..A11 share D4, D6, D8, D9, D10, D12
+      b.remap = {};
       [4, 6, 8, 9, 10, 12].forEach((d, i) => {
         const entry = b.pins.find((p) => p.pinId === `d${d}`)!;
         entry.adcChannel = 6 + i;
         b.macros[`A${6 + i}`] = 20 + i;
+        b.remap![20 + i] = d; // digital use of A6..A11 goes to that pin
       });
       return b;
     }
@@ -122,6 +127,26 @@ export function sketchBoard(arch: string): SketchBoard {
       };
     default:
       return unoBoard();
+  }
+}
+
+/** [SDA, SCL] sketch pin numbers used by Wire */
+function i2cPins(arch: string): [number, number] {
+  switch (arch) {
+    case 'arm_rp2040':
+      return [4, 5];
+    case 'avr_mega':
+    case 'avr_atmega2560':
+      return [20, 21];
+    case 'avr_atmega32':
+    case 'avr_atmega16':
+      return [17, 16];
+    case 'avr_leonardo':
+      return [2, 3];
+    case 'avr_attiny85':
+      return [0, 2];
+    default:
+      return [18, 19];
   }
 }
 
@@ -244,6 +269,8 @@ export abstract class SketchCapableMcu extends VirtualMCU {
   private sketch: McuInstance | null = null;
   /** True while the built-in demo binary is the loaded native firmware */
   protected demoActive = false;
+  /** Serial bytes not yet accepted by an emulated binary's UART */
+  protected rxPending: number[] = [];
 
   protected abstract loadNative(payload: FirmwareBinaryPayload, clockHz: number): FirmwareLoadResult;
   protected abstract loadDemo(clockHz: number): FirmwareLoadResult;
@@ -257,7 +284,8 @@ export abstract class SketchCapableMcu extends VirtualMCU {
   private createSketchCore(clockHz: number): McuInstance {
     const arch: McuArchitectureId = this.architecture;
     const board = sketchBoard(arch);
-    const macros = Object.fromEntries(Object.entries(board.macros).map(([k, v]) => [k, String(v)]));
+    const [sda, scl] = i2cPins(arch);
+    const macros = Object.fromEntries(Object.entries({ ...board.macros, __SDA: sda, __SCL: scl }).map(([k, v]) => [k, String(v)]));
     return new McuInstance(clockHz, {
       architecture: arch,
       displayName: this.displayName,
@@ -287,10 +315,17 @@ export abstract class SketchCapableMcu extends VirtualMCU {
   loadBinary(payload: FirmwareBinaryPayload, clockHz: number): FirmwareLoadResult {
     this.sketch = null;
     this.demoActive = false;
+    this.rxPending = [];
     return this.loadNative(payload, clockHz);
   }
 
+  serialWrite(text: string): void {
+    if (this.sketch) this.sketch.serialWrite(text);
+    else this.rxPending.push(...new TextEncoder().encode(text));
+  }
+
   reset(): void {
+    this.rxPending = [];
     if (this.sketch) this.sketch.reset();
     else this.resetNative();
   }

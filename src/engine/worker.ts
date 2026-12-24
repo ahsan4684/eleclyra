@@ -1,4 +1,5 @@
 import { lockdownRealm } from '../security/realmLockdown.ts';
+import { createWorkerDebugger } from '../debugger/workerDebugger.ts';
 import { isValidWorkerInMessage } from '../security/workerMessages.ts';
 import { DEFAULT_PROBE_COLORS } from './presets.ts';
 import type { CircuitDocument } from './types.ts';
@@ -52,6 +53,18 @@ function emitSnapshot(snap: ReturnType<SimulationKernel['getSnapshot']>): void {
   self.postMessage(msg, [vCopy.buffer, wCopy.buffer]);
 }
 
+const debug = createWorkerDebugger({
+  kernel: () => kernel,
+  post: (msg) => self.postMessage(msg),
+  setRunning: (r) => {
+    running = r;
+    ensureLoop();
+  },
+  emitSnapshot: () => {
+    if (kernel) emitSnapshot(kernel.getSnapshot());
+  },
+});
+
 function tick(): void {
   timerId = null;
   if (!running || !kernel) return;
@@ -60,7 +73,7 @@ function tick(): void {
   const wallDt = Math.min(0.033, Math.max(0.004, (now - lastWallTime) / 1000));
   lastWallTime = now;
 
-  const targetSimDt = wallDt * speed;
+  const targetSimDt = wallDt * debug.speed(speed);
   const simBefore = kernel.simTime;
   const snap = kernel.advance(targetSimDt, 280, 11);
   // how much of the requested speed the frame really delivered (1 = all of it), smoothed
@@ -79,6 +92,7 @@ function tick(): void {
     lastFpsSample = now;
   }
 
+  if (debug.afterTick()) running = false;
   emitSnapshot(snap);
 
   if (running) {
@@ -105,7 +119,9 @@ lockdownRealm(globalThis as unknown as Record<string, unknown>);
 
 self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
   const msg = event.data;
+  if (debug.handle(msg)) return;
   if (!isValidWorkerInMessage(msg)) return; // drop malformed / unknown messages
+  debug.before(msg);
   switch (msg.type) {
     case 'load_circuit': {
       const doc: CircuitDocument = msg.document;
@@ -186,6 +202,12 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
       break;
     }
 
+    case 'serial_write': {
+      if (!kernel) break;
+      kernel.serialWrite(msg.componentId, msg.text);
+      break;
+    }
+
     case 'compile_fpga': {
       if (!kernel) break;
       kernel.compileFpga(msg.componentId, msg.verilog);
@@ -195,6 +217,7 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
       break;
     }
   }
+  debug.after(msg);
 };
 
 self.postMessage({ type: 'ready' } satisfies WorkerOutMessage);

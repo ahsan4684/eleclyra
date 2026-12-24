@@ -37,6 +37,14 @@ const OFF_ADC_CH = 0x60;
 /** ADC block of boards with more than 8 channels (read by their board runtime) */
 const OFF_ADC_WIDE = 0x280;
 const PWM_DIV_OFF = 0x10094;
+/** One word per Servo object, (pin + 1) << 16 | pulse width in us; the 20 ms pulse train is generated here */
+const OFF_SERVO = 0x380;
+/** Serial RX ring: bytes written (host), bytes read (guest), then 64 data bytes */
+const OFF_RX_HEAD = 0x300;
+const OFF_RX_TAIL = 0x304;
+const OFF_RX_BUF = 0x310;
+const SERVO_SLOTS = 16;
+const SERVO_PERIOD_SEC = 0.02;
 /** MMIO offset of a 32-pin GPIO bank */
 const bankBase = (bank: number): number => MMIO_BASE + (bank === 0 ? 0 : 0x300 + bank * 0x20);
 
@@ -117,6 +125,7 @@ export class McuInstance extends VirtualMCU {
   private resetCpuFn: (clockHz: number) => void;
 
   private uart = new UartLog();
+  private rxPending: number[] = [];
   private sourceKey = '';
   private clockHz = 1_000_000;
   private compiledOk = false;
@@ -260,6 +269,9 @@ export class McuInstance extends VirtualMCU {
 
   reset(): void {
     this.uart.clear();
+    this.rxPending = [];
+    this.memView.setUint32(MMIO_BASE + OFF_RX_HEAD, 0, true);
+    this.memView.setUint32(MMIO_BASE + OFF_RX_TAIL, 0, true);
     this.memBytes.fill(0, 0, 0x10000);
     if (this.programImage) {
       this.memBytes.set(this.programImage.subarray(0, 0x10000), 0);
@@ -305,9 +317,19 @@ export class McuInstance extends VirtualMCU {
     }
   }
 
+  serialWrite(text: string): void {
+    this.rxPending.push(...new TextEncoder().encode(text));
+  }
+
   step(dtSec: number): void {
     if (!this.compiledOk) return;
     this.uart.now += dtSec;
+    let head = this.memView.getUint32(MMIO_BASE + OFF_RX_HEAD, true);
+    const tail = this.memView.getUint32(MMIO_BASE + OFF_RX_TAIL, true);
+    while (this.rxPending.length > 0 && head - tail < 64) {
+      this.memBytes[MMIO_BASE + OFF_RX_BUF + (head++ & 63)] = this.rxPending.shift()!;
+    }
+    this.memView.setUint32(MMIO_BASE + OFF_RX_HEAD, head, true);
     const cycles = Math.max(1, Math.min(200_000, Math.round(dtSec * this.clockHz)));
     if (this.debugHook) this.debugHook.run(cycles);
     else this.stepCyclesFn(cycles);
@@ -323,7 +345,14 @@ export class McuInstance extends VirtualMCU {
       if (mapping.alias && (netlist.nodePins[node]?.length ?? 0) < 2) continue;
       const isOut = ((this.memView.getUint32(base + OFF_GPIO_DIR, true) >>> bitIdx) & 1) === 1;
       const isPullup = ((this.memView.getUint32(base + OFF_GPIO_PULLUP, true) >>> bitIdx) & 1) === 1;
-      const high = ((this.memView.getUint32(base + OFF_GPIO_EFF_OUT, true) >>> bitIdx) & 1) === 1;
+      let servoUs = 0;
+      for (let i = 0; i < SERVO_SLOTS; i++) {
+        const word = this.memView.getUint32(MMIO_BASE + OFF_SERVO + i * 4, true);
+        if (word >>> 16 === mapping.bitIndex + 1) servoUs = word & 0xffff;
+      }
+      const high = servoUs
+        ? this.uart.now % SERVO_PERIOD_SEC < servoUs * 1e-6
+        : ((this.memView.getUint32(base + OFF_GPIO_EFF_OUT, true) >>> bitIdx) & 1) === 1;
       const state: LogicValue = isOut ? (high ? '1' : '0') : 'Z';
       drivers.push({
         compId: comp.id,

@@ -1,4 +1,5 @@
 import type { ComponentCategory, ComponentType, PropValue } from '../engine/types.ts';
+import { SOURCE_DEVICE_DEFS } from '../engine/sources/defs.ts';
 import { EXTRA_NAMED_PARTS } from './namedPartsExtra.ts';
 
 export interface NamedPartSeed {
@@ -56,9 +57,12 @@ const BASE_NAMED_PARTS: NamedPartSeed[] = [
   p('mcu_esp32_wroom32', 'ESP32-WROOM-32', 'ESP32-WROOM-32 Module (bare, 3.3V supply)', 'mcu_rv32', 'programmable', 'prog_esp', '3.3V Dual-Core', 'SMD-38', 'Espressif', 'Bare ESP32-WROOM-32 module with its 38 datasheet pins; powered through the 3V3 pin (3.0-3.6 V), not VIN.', { deviceId: 'esp32_wroom32', mcuArch: 'esp32' }, ['esp32-wroom-32', 'esp32 wroom', 'esp32 module', 'wroom-32', 'esp-wroom-32']),
   p('mcu_esp32s3','ESP32-S3-DEVKITC', 'ESP32-S3 DevKitC', 'mcu_rv32', 'programmable', 'prog_esp', '3.3V Vector AI', 'DevKitC', 'Espressif', 'ESP32-S3 USB-OTG & AI/BLE MCU module.', { deviceId: 'esp32_s3', mcuArch: 'esp32_s3' }, ['esp32-s3', 'esp32s3', 's3']),
   p('mcu_esp32c3', 'ESP32-C3-MINI', 'ESP32-C3 (RISC-V Wi-Fi/BLE)', 'mcu_rv32', 'programmable', 'prog_esp', '3.3V RV32', 'SuperMini', 'Espressif', 'Native RISC-V 32-bit ESP32-C3 Wi-Fi/BLE module.', { deviceId: 'esp32_c3', mcuArch: 'esp32_c3' }, ['esp32-c3', 'esp32c3', 'c3', 'risc-v']),
-  p('mcu_esp8266', 'ESP8266-NODEMCU', 'ESP8266 NodeMCU v3', 'mcu_rv32', 'programmable', 'prog_esp', '3.3V Wi-Fi', 'NodeMCU', 'Espressif', 'ESP8266 NodeMCU Amica/LoLin 3.3V Wi-Fi development board.', { deviceId: 'esp8266_nodemcu', mcuArch: 'esp8266' }, ['esp8266', 'esp-8266', 'nodemcu', 'esp12e', 'd1 mini']),
+  p('mcu_esp8266', 'ESP8266-NODEMCU', 'ESP8266 NodeMCU v3', 'mcu_rv32', 'programmable', 'prog_esp', '3.3V Wi-Fi', 'NodeMCU', 'Espressif', 'ESP8266 NodeMCU Amica/LoLin 3.3V Wi-Fi development board.', { deviceId: 'esp8266_nodemcu', mcuArch: 'esp8266' }, ['esp8266', 'esp-8266', 'nodemcu', 'esp12e']),
   p('mcu_uno', 'ATMEGA328P-UNO', 'Arduino Uno (ATmega328P)', 'mcu_avr', 'programmable', 'prog_avr', '5V 16MHz AVR', 'UNO-R3', 'Arduino / avr8js', 'Real avr8js instruction-accurate Arduino Uno ATmega328P.', {}, ['arduino uno', 'uno', 'atmega328p', 'avr']),
   p('mcu_nano', 'ARDUINO-NANO', 'Arduino Nano (ATmega328P)', 'mcu_avr', 'programmable', 'prog_avr', '5V 16MHz AVR', 'DIP-30', 'Arduino / avr8js', 'Arduino Nano breadboard microcontroller on avr8js.', { deviceId: 'arduino_nano', mcuArch: 'avr_nano' }, ['arduino nano', 'nano', 'atmega328']),
+  p('mcu_pro_mini', 'ARDUINO-PRO-MINI', 'Arduino Pro Mini (ATmega328P)', 'mcu_avr', 'programmable', 'prog_avr', '5V 16MHz AVR', 'Pro Mini', 'Arduino / avr8js', 'Arduino Pro Mini 5V/16MHz breadboard board on avr8js.', { deviceId: 'arduino_pro_mini', mcuArch: 'avr_nano' }, ['arduino pro mini', 'pro mini', 'promini']),
+  p('mcu_d1_mini', 'WEMOS-D1-MINI', 'Wemos D1 mini (ESP8266)', 'mcu_rv32', 'programmable', 'prog_esp', '3.3V Wi-Fi', 'D1 mini', 'Wemos', 'Wemos/LOLIN D1 mini ESP8266 board. Wi-Fi is not simulated.', { deviceId: 'wemos_d1_mini', mcuArch: 'esp8266' }, ['wemos d1 mini', 'd1 mini', 'wemos', 'lolin d1']),
+  p('mcu_pico_w', 'RP2040-PICO-W', 'Raspberry Pi Pico W (RP2040)', 'mcu_rp2040', 'programmable', 'prog_rp2040', '3.3V ARM M0+', 'Pico-40P', 'Raspberry Pi', 'Pico W header pinout on rp2040js. Wi-Fi/Bluetooth are not simulated; the onboard LED is driven as GP25.', {}, ['pico w', 'picow', 'raspberry pi pico w']),
   p('mcu_mega', 'ARDUINO-MEGA2560', 'Arduino Mega 2560 (ATmega2560)', 'mcu_avr', 'programmable', 'prog_avr', '5V 16MHz AVR', 'MEGA2560', 'Arduino / avr8js', 'Arduino Mega 2560 extended header AVR board.', { deviceId: 'arduino_mega', mcuArch: 'avr_mega' }, ['arduino mega', 'mega 2560', 'mega2560', 'atmega2560']),
   p('mcu_leonardo', 'ARDUINO-LEONARDO', 'Arduino Leonardo (ATmega32U4)', 'mcu_avr', 'programmable', 'prog_avr', '5V USB AVR', 'LEONARDO', 'Arduino / avr8js', 'ATmega32U4 native USB Arduino Leonardo board.', { deviceId: 'arduino_leonardo', mcuArch: 'avr_leonardo' }, ['arduino leonardo', 'leonardo', 'atmega32u4']),
   p('mcu_attiny85', 'ATTINY85-20PU', 'ATtiny85 (8-Pin AVR MCU)', 'mcu_avr', 'programmable', 'prog_avr', '5V 8MHz DIP-8', 'DIP-8', 'Microchip / avr8js', '8-pin ATtiny85 tiny AVR microcontroller powered by avr8js.', { deviceId: 'attiny85', mcuArch: 'avr_attiny85' }, ['attiny85', 'attiny', 'tiny85', 'digispark']),
@@ -94,7 +98,7 @@ const BASE_NAMED_PARTS: NamedPartSeed[] = [
   p('sens_mq2', 'MQ-2', 'MQ-2 Smoke & LPG Gas Sensor', 'comparator', 'interface', 'if_sensor_env', 'AO + DO ppm', 'Module-4P', 'Hanwei', 'SnO2 smoke/combustible gas sensor module.', { deviceId: 'mq2_gas' }, ['mq-2', 'mq2', 'smoke sensor', 'gas sensor']),
   p('sens_hall', 'A3144-HALL', 'Hall Effect Magnetic Sensor', 'comparator', 'interface', 'if_sensor_elec', 'Magnetic mT', 'TO-92', 'Allegro', 'Magnetic flux polarity sensor module.', { deviceId: 'hall_sensor' }, ['hall effect', 'hall sensor', 'a3144', 'ss49e', 'magnet']),
   p('sens_rot_enc', 'KY-040-ENC', 'Rotary Encoder Module (KY-040)', 'comparator', 'interface', 'if_rotary', 'Quad CLK/DT/SW', 'KY-040', 'Generic', 'Quadrature CLK/DT incremental encoder with tactile pushbutton.', { deviceId: 'rotary_enc' }, ['rotary encoder', 'encoder', 'ky-040', 'quadrature']),
-  p('sens_joystick', 'KY-023-JOY', 'Analog XY Joystick (KY-023)', 'potentiometer', 'interface', 'if_keypad', 'Dual 10kΩ + SW', 'KY-023', 'Generic', '2-axis analog XY potentiometer joystick + SW pushbutton.', { deviceId: 'joy_xy' }, ['analog joystick', 'joystick', 'ky-023', 'thumbstick']),
+  p('sens_joystick', 'KY-023-JOY', 'Analog XY Joystick (KY-023)', 'comparator', 'interface', 'if_keypad', 'Dual 10kΩ + SW', 'KY-023', 'Generic', '2-axis analog XY potentiometer joystick + SW pushbutton.', { deviceId: 'joy_xy' }, ['analog joystick', 'joystick', 'ky-023', 'thumbstick']),
   p('sens_keypad4x4', 'KEYPAD-4X4', '4x4 Matrix Keypad (16-Key)', 'keypad_4x4', 'interface', 'if_keypad', '4x4 Rows/Cols', 'Membrane', 'Generic', '16-key row/column multiplexed switch matrix.', {}, ['4x4 keypad', 'keypad', 'matrix keypad']),
 
   // === 10 MOTOR DRIVERS & DISPLAYS ===
@@ -152,6 +156,12 @@ const BASE_NAMED_PARTS: NamedPartSeed[] = [
   p('dig_cd4017', 'CD4017BE', 'CD4017 Decade Johnson Counter', 'counter4', 'digital', 'dig_40xx_cnt', '1-of-10 Ring', 'DIP-16', 'TI', '5-stage CMOS decade counter with decoded one-hot outputs.', { deviceId: 'ic_cd4017' }, ['cd4017', '4017', 'johnson counter', 'decade counter']),
   p('dig_cd4026', 'CD4026BE', 'CD4026 Decade Counter + 7-Seg Driver', 'counter4', 'digital', 'dig_40xx_cnt', 'Counter+7Seg', 'DIP-16', 'TI', 'CMOS decade counter with integrated 7-segment display decoder.', { deviceId: 'ic_cd4026' }, ['cd4026', '4026', '7-segment counter']),
 ];
+
+/** Lab sources from `engine/sources`: mains, noise, behavioural and the four dependent sources. */
+export const SOURCE_NAMED_PARTS: NamedPartSeed[] = Object.values(SOURCE_DEVICE_DEFS).map((d) =>
+  p(d.deviceId, d.shortName, d.name, d.type, 'power', d.type === 'func_gen' ? 'pwr_ac_wave' : /ccs$/.test(d.deviceId) ? 'pwr_isrc' : 'pwr_dc_rail',
+    'Lab source', 'Virtual', 'Eleclyra', d.description, { ...d.defaultProps }, [d.shortName.toLowerCase(), d.deviceId.slice(4), 'source']),
+);
 
 /** First wave (85 hand-picked flagship parts) followed by the second wave in `namedPartsExtra.ts`. */
 export const CURATED_NAMED_PARTS: NamedPartSeed[] = [...BASE_NAMED_PARTS, ...EXTRA_NAMED_PARTS];

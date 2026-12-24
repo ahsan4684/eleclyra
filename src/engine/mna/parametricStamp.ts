@@ -22,6 +22,7 @@ import {
   evaluateThyristorConduction,
   evaluateTunnelDiode,
   evaluateVaractorCapacitance,
+  evaluateVaractorConduction,
   nextThyristorLatchState,
 } from '../models/semiconductors.ts';
 import {
@@ -51,6 +52,10 @@ import { getDmmRuntime, planDmm, stepDmm, type DmmRuntime } from '../models/dmm.
 
 export interface ParametricSolverState {
   capPrevV: Map<string, number>;
+  /** Trapezoidal integration (linear AC circuits only): previous capacitor current and inductor voltage */
+  trapz?: boolean;
+  capPrevI: Map<string, number>;
+  indPrevV: Map<string, number>;
   capFailedReason: Map<string, string>;
   indPrevI: Map<string, number>;
   multiBranchPrevI: Map<string, number[]>;
@@ -74,6 +79,8 @@ export interface ParametricSolverState {
 export function createParametricSolverState(): ParametricSolverState {
   return {
     capPrevV: new Map(),
+    capPrevI: new Map(),
+    indPrevV: new Map(),
     capFailedReason: new Map(),
     indPrevI: new Map(),
     multiBranchPrevI: new Map(),
@@ -96,6 +103,8 @@ export function createParametricSolverState(): ParametricSolverState {
 
 export function clearParametricSolverState(st: ParametricSolverState): void {
   st.capFailedReason.clear();
+  st.capPrevI.clear();
+  st.indPrevV.clear();
   st.multiBranchPrevI.clear();
   st.protectionState.clear();
   st.batterySoc.clear();
@@ -176,6 +185,56 @@ function stampShockleyPair(
  * Stamps parametric passives, magnetics, batteries, protection, semiconductors, analog ICs, and motors.
  * Returns true if the component type was handled here.
  */
+const CONVERTER_IQ = 2e-4;
+
+/** Input amps per output amp of a switching converter */
+function converterRatio(outRel: number, vinRel: number, efficiency: unknown): number {
+  const eff = Math.max(0.4, Math.min(0.98, Number(efficiency ?? 0.9)));
+  return outRel / (eff * Math.max(0.5, vinRel));
+}
+
+/** How strongly a converter's output follows its input: non-zero once the input limits it */
+function inputGain(type: string, outRel: number, vinRel: number, rOut: number): number {
+  if (rOut >= 1e5) return 0;
+  if (type === 'buck_conv') return outRel >= vinRel * 0.97 - 1e-9 ? 0.97 : 0;
+  if (type !== 'charge_pump') return 0;
+  if (outRel < 0) return -1;
+  return outRel >= 2 * vinRel - 0.15 - 1e-9 ? 2 : 0;
+}
+
+/**
+ * Regulated output (source `vSrc` behind `rOut`) whose delivered current, times `ratio`,
+ * is drawn from the input node. A non-zero `gain` means the source follows the input voltage (solved implicitly).
+ */
+function stampRegulated(
+  env: StampEnv,
+  nIn: number,
+  nGnd: number,
+  nOut: number,
+  vSrc: number,
+  rOut: number,
+  ratio: number,
+  gain: number,
+  sourcing: boolean,
+): void {
+  const { sys, matIdx, nodeV } = env;
+  const g = 1 / rOut;
+  const o = nOut > 0 ? matIdx(nOut) : -1;
+  const i = nIn > 0 ? matIdx(nIn) : -1;
+  const ref = nGnd > 0 ? matIdx(nGnd) : -1;
+  const h = i >= 0 ? gain : 0;
+  const offset = vSrc - h * nodeV(nIn);
+  // current delivered to the output node: g * (offset + h*V(in) - V(out))
+  const rows: [number, number][] = [[o, -1]];
+  if (sourcing) rows.push([i, ratio], [ref, -ratio]);
+  for (const [row, k] of rows) {
+    if (row < 0) continue;
+    if (o >= 0) sys.addMatrix(row, o, -k * g);
+    if (h) sys.addMatrix(row, i, k * g * h);
+    sys.addRhs(row, -k * g * offset);
+  }
+}
+
 export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): boolean {
   const { sys, dt, branchIndex, matIdx, getPinNode, nodeV, stampG, stampI, state } = env;
   const devId = typeof comp.props.deviceId === 'string' ? comp.props.deviceId : '';
@@ -195,6 +254,7 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
         vCapPrev,
         vDiff,
         state.capFailedReason.has(comp.id),
+        state.trapz ? state.capPrevI.get(comp.id) : undefined,
       );
       stampG(nA, nB, model.gEff);
       if (dt > 0 && !model.reverseFault && !model.overvoltageFault && !state.capFailedReason.has(comp.id)) {
@@ -221,10 +281,11 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
         sys.addMatrix(iB, bIdx, -1);
         sys.addMatrix(bIdx, iB, -1);
       }
-      const req = dt > 0 ? lEff / dt : 0;
+      const vPrevL = state.trapz && comp.type === 'inductor' ? state.indPrevV.get(comp.id) : undefined;
+      const req = dt > 0 ? ((vPrevL === undefined ? 1 : 2) * lEff) / dt : 0;
       sys.addMatrix(bIdx, bIdx, -(req + rDcr));
       if (dt > 0) {
-        sys.addRhs(bIdx, -req * iPrev);
+        sys.addRhs(bIdx, -req * iPrev - (vPrevL ?? 0));
       }
       return true;
     }
@@ -393,7 +454,10 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
       const nK = getPinNode(comp.id, 'k');
       const vPrev = state.capPrevV.get(comp.id) ?? 0;
       const cVar = evaluateVaractorCapacitance(comp, vPrev);
-      stampG(nA, nK, 1e-9);
+      const vdNow = nodeV(nA) - nodeV(nK);
+      const fwd = evaluateVaractorConduction(comp, vdNow);
+      stampG(nA, nK, fwd.gd + 1e-9);
+      stampI(nA, nK, fwd.id - fwd.gd * vdNow);
       if (dt > 0) {
         const geq = cVar / dt;
         stampG(nA, nK, geq);
@@ -632,7 +696,9 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
         stampG(nVcc, nCtrl, 1 / 5000);
         stampG(nCtrl, nGnd, 1 / 10000);
       }
-      for (const pid of [nTrig, nThres, nReset]) {
+      // RESET is pulled high, so leaving it unwired lets the timer run
+      if (nReset > 0) stampG(nReset, nVcc, 1e-5);
+      for (const pid of [nTrig, nThres]) {
         if (pid > 0) sys.addMatrix(matIdx(pid), matIdx(pid), 1e-8);
       }
 
@@ -662,12 +728,9 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
       );
       stampG(nIn, nGnd, 1 / 20000);
       stampI(nIn, nGnd, res.iInQuiescent);
-      const gOut = 1 / res.rOut;
-      const iOut = matIdx(nOut);
-      if (iOut >= 0) {
-        sys.addMatrix(iOut, iOut, gOut);
-        sys.addRhs(iOut, gOut * res.vOut);
-      }
+      // The load current is drawn from IN. In dropout the output tracks IN, so solve that implicitly.
+      const gain = res.inDropout && res.rOut < 1e5 ? 1 : 0;
+      stampRegulated(env, nIn, nGnd, nOut, res.vOut, res.rOut, 1, gain, nodeV(nOut) <= res.vOut);
       return true;
     }
 
@@ -686,17 +749,15 @@ export function stampParametricComponent(comp: PlacedComponent, env: StampEnv): 
         nodeV(nGnd),
         nEn > 0 ? nodeV(nEn) : null,
         vTarget,
-        Math.abs((vTarget - vOutNow) / 2.0),
+        0,
         Number(comp.props.efficiency ?? 0.9),
       );
       stampG(nIn, nGnd, 1 / 15000);
-      stampI(nIn, nGnd, res.iInDraw);
-      const gOut = 1 / res.rOut;
-      const iOut = matIdx(nOut);
-      if (iOut >= 0) {
-        sys.addMatrix(iOut, iOut, gOut);
-        sys.addRhs(iOut, gOut * res.vOut);
-      }
+      stampI(nIn, nGnd, res.rOut < 1e5 ? CONVERTER_IQ : 1e-6);
+      // Power balance: Vin * Iin * efficiency = Vout * Iout
+      const outRel = res.vOut - nodeV(nGnd);
+      const ratio = res.rOut < 1e5 ? converterRatio(outRel, nodeV(nIn) - nodeV(nGnd), comp.props.efficiency) : 0;
+      stampRegulated(env, nIn, nGnd, nOut, res.vOut, res.rOut, ratio, inputGain(comp.type, outRel, nodeV(nIn) - nodeV(nGnd), res.rOut), outRel * (res.vOut - vOutNow) >= 0);
       return true;
     }
 
@@ -899,6 +960,8 @@ export interface TelemetryEnv {
   latchStateByComp: Record<string, string>;
   /** Digital multimeter display state per meter (optional so older callers keep compiling) */
   dmmByComp?: Record<string, DmmTelemetry>;
+  /** Light output per LED-like part (optional; extra modules such as the laser module report it) */
+  ledBrightnessByComp?: Record<string, number>;
 }
 
 /**
@@ -917,7 +980,8 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
       const vDiff = nv('a') - nv('b');
       const vCapPrev = state.capPrevV.get(comp.id) ?? 0;
       const alreadyFailed = state.capFailedReason.has(comp.id);
-      const model = evaluateCapacitorModel(comp, dt, vCapPrev, vDiff, alreadyFailed);
+      const iCapPrev = state.trapz ? state.capPrevI.get(comp.id) : undefined;
+      const model = evaluateCapacitorModel(comp, dt, vCapPrev, vDiff, alreadyFailed, iCapPrev);
       const failed = alreadyFailed || model.reverseFault || model.overvoltageFault;
       let i = 0;
       if (failed) {
@@ -935,8 +999,12 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
         env.failureReasonByComp[comp.id] = reason;
       } else if (dt > 0) {
         i = model.gEff * vDiff - model.iHist;
-        const vCapNext = vCapPrev + ((i - vDiff * model.gLeak) * dt) / model.capacitance;
-        if (converged) state.capPrevV.set(comp.id, vCapNext);
+        const iCap = i - vDiff * model.gLeak;
+        const iMean = iCapPrev === undefined ? iCap : (iCap + iCapPrev) / 2;
+        if (converged) {
+          state.capPrevV.set(comp.id, vCapPrev + (iMean * dt) / model.capacitance);
+          state.capPrevI.set(comp.id, iCap);
+        }
       }
       env.pinCurrentsByComp[comp.id] = [i, -i];
       env.powerByComp[comp.id] = Math.abs(vDiff * i);
@@ -947,8 +1015,12 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
     case 'solenoid': {
       const bIdx = branchIndex.get(comp.id)!;
       const i = xPrev[bIdx]!;
-      if (converged) state.indPrevI.set(comp.id, i);
       const vDiff = nv('a') - nv('b');
+      if (converged) {
+        const { rDcr } = evaluateInductorParams(comp, state.indPrevI.get(comp.id) ?? 0);
+        state.indPrevI.set(comp.id, i);
+        state.indPrevV.set(comp.id, vDiff - rDcr * i);
+      }
       env.pinCurrentsByComp[comp.id] = [i, -i];
       env.powerByComp[comp.id] = Math.abs(vDiff * i);
       return true;
@@ -1094,7 +1166,9 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
       const vd = nv('a') - nv('k');
       const vPrev = state.capPrevV.get(comp.id) ?? 0;
       const cVar = evaluateVaractorCapacitance(comp, vPrev);
-      const i = dt > 0 ? (cVar / dt) * (vd - vPrev) : vd * 1e-9;
+      const fwd = evaluateVaractorConduction(comp, vd);
+      const iCap = dt > 0 ? (cVar / dt) * (vd - vPrev) : vd * 1e-9;
+      const i = iCap + fwd.id;
       if (converged) state.capPrevV.set(comp.id, vd);
       env.pinCurrentsByComp[comp.id] = [i, -i];
       env.powerByComp[comp.id] = Math.abs(vd * i);
@@ -1151,7 +1225,12 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
       const vd = nv('d');
       const vs = nv('s');
       const ev = evaluateDepletionOrJfet(comp.type, vg, vd, vs, comp);
-      env.pinCurrentsByComp[comp.id] = [1e-8 * (vg - vs), ev.id, ev.is];
+      // The JFET gate is a real junction: it conducts when forward biased.
+      const ig =
+        comp.type === 'jfet_n'
+          ? evaluateDiode(vg - vs, { vf: 0.7, rs: 5, n: 1.5, isZener: false, vz: 0 }).id
+          : 1e-8 * (vg - vs);
+      env.pinCurrentsByComp[comp.id] = [ig, ev.id, ev.is - ig];
       const p = Math.max(0, (vd - vs) * ev.id);
       env.powerByComp[comp.id] = p;
       env.overloadedByComp[comp.id] = p > Number(comp.props.maxPower ?? 0.625);
@@ -1259,8 +1338,8 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
         Number(comp.props.vDropout ?? 0.35),
       );
       const iOut = (nv('out') - res.vOut) / res.rOut;
-      const iIn = Math.max(0, -iOut) + res.iInQuiescent;
-      env.pinCurrentsByComp[comp.id] = [iIn, -(iIn + iOut), iOut, 0];
+      const iIn = Math.max(0, -iOut) + res.iInQuiescent + (nv('in') - nv('gnd')) / 20000;
+      env.pinCurrentsByComp[comp.id] = [iIn, 0, iOut, -(iIn + iOut)]; // in, en, out, gnd
       env.powerByComp[comp.id] = Math.abs((nv('in') - nv('out')) * iIn);
       return true;
     }
@@ -1268,23 +1347,28 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
     case 'buck_conv':
     case 'boost_conv':
     case 'charge_pump': {
-      const vTarget = Number(comp.props.vOut ?? 3.3);
+      const vTarget = Number(comp.props.vOut ?? (comp.type === 'boost_conv' ? 12 : comp.type === 'charge_pump' ? 10 : 3.3));
+      const enNode = comp.type === 'charge_pump' ? 0 : env.getPinNode(comp.id, 'en');
       const vOutNow = nv('vout');
       const res = evaluateSwitchingConverter(
         comp.type,
         nv('vin'),
         nv('gnd'),
-        null,
+        enNode > 0 ? nv('en') : null,
         vTarget,
-        Math.abs((vTarget - vOutNow) / 2.0),
+        0,
         Number(comp.props.efficiency ?? 0.9),
       );
       const iOut = (vOutNow - res.vOut) / res.rOut;
+      const on = res.rOut < 1e5;
+      const ratio = on ? converterRatio(res.vOut - nv('gnd'), nv('vin') - nv('gnd'), comp.props.efficiency) : 0;
+      const iLoad = Math.max(0, ratio * -iOut);
+      const iIn = iLoad + (on ? CONVERTER_IQ : 1e-6) + (nv('vin') - nv('gnd')) / 15000;
       env.pinCurrentsByComp[comp.id] =
         comp.type === 'charge_pump'
-          ? [res.iInDraw, -(res.iInDraw + iOut), iOut]
-          : [res.iInDraw, -(res.iInDraw + iOut), iOut, 0];
-      env.powerByComp[comp.id] = Math.abs((nv('vin') - nv('gnd')) * res.iInDraw * 0.1);
+          ? [iIn, iOut, -(iIn + iOut)]
+          : [iIn, 0, iOut, -(iIn + iOut)];
+      env.powerByComp[comp.id] = Math.abs((nv('vin') - nv('gnd')) * iIn - (vOutNow - nv('gnd')) * -iOut);
       return true;
     }
 
@@ -1406,6 +1490,9 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
     }
 
     case 'servo_motor': {
+      // Current was stamped with the duty known before this step's PWM sample.
+      const stampedDuty = state.servoPwm.get(comp.id)?.norm ?? Number(comp.props.targetDuty ?? 0.5);
+      const drawn = stepServoMotor(nv('pwm'), nv('vcc'), nv('gnd'), state.servoAngle.get(comp.id) ?? 90, stampedDuty, dt).iDrawAmps;
       let pwm = state.servoPwm.get(comp.id);
       if (converged) {
         if (!pwm) state.servoPwm.set(comp.id, (pwm = createServoPwm()));
@@ -1420,7 +1507,8 @@ export function extractParametricTelemetry(comp: PlacedComponent, env: Telemetry
         dt,
       );
       if (converged) state.servoAngle.set(comp.id, sRes.angleDeg);
-      env.pinCurrentsByComp[comp.id] = [sRes.iDrawAmps, -sRes.iDrawAmps, 0];
+      const iVcc = drawn + 1e-4 * (nv('vcc') - nv('gnd'));
+      env.pinCurrentsByComp[comp.id] = [iVcc, -iVcc, 0];
       env.powerByComp[comp.id] = Math.abs((nv('vcc') - nv('gnd')) * sRes.iDrawAmps);
       env.motorRpmByComp[comp.id] = Math.round(sRes.angleDeg);
       return true;

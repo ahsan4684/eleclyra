@@ -38,4 +38,14 @@ export interface MatrixDisplay {
   intensity: number;
 }
 
-export type DeviceDisplay = OledDisplay | CharLcdDisplay | MatrixDisplay;
+export interface SegmentDisplay {
+  kind: 'seg4';
+  rev: number;
+  on: boolean;
+  /** 0..7 */
+  brightness: number;
+  /** 4 digits, bit 0..6 = segments a..g, bit 7 = point / colon */
+  digits: number[];
+}
+
+export type DeviceDisplay = OledDisplay | CharLcdDisplay | MatrixDisplay | SegmentDisplay;

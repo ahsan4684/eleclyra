@@ -17,7 +17,7 @@ export function formatSI(value: number, unit = '', digits = 4): string {
   const space = unit && unit !== '°' && unit !== '%' ? ' ' : '';
   const plain = (v: number) => String(Number(v.toPrecision(digits)));
   if (unit.startsWith('dB') || unit === '°' || unit === '%' || unit === '°C') {
-    return `${plain(Math.abs(value) < 1e-9 ? 0 : value)}${space}${unit}`;
+    return `${plain(Math.abs(value) < (unit === '%' ? 1e-9 : 1e-3) ? 0 : value)}${space}${unit}`;
   }
   const mag = Math.abs(value);
   if (mag < 1e-13) return `0${space}${unit}`;

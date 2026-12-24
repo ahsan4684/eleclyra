@@ -18,7 +18,9 @@ import {
   evaluateProtocolDevice,
   isProtocolDevice,
   supplyPinOf,
+  collectDisplays,
 } from '../protocol/registry.ts';
+import type { DeviceDisplay } from '../protocol/display.ts';
 import type { ProtocolDevice } from '../protocol/types.ts';
 import type { CompiledNetlist, FpgaTelemetry, LogicValue, PlacedComponent } from '../types.ts';
 import {
@@ -32,6 +34,53 @@ import {
 const GATE_DELAY_PS = 10_000; // 10 ns CMOS propagation delay
 const DFF_DELAY_PS = 15_000; // 15 ns clock-to-Q delay
 const FPGA_DELAY_PS = 5_000; // 5 ns LUT/FF fabric delay
+/** Events one feedback loop may run per step without a change on an outside input (odd, so ring outputs keep moving) */
+const LOOP_EVENT_BUDGET = 65;
+
+interface FeedbackLoops {
+  /** Net -> loop it belongs to */
+  loopOf: Map<number, number>;
+  /** Net outside a loop -> loops it is an input of */
+  feeds: Map<number, number[]>;
+}
+
+/** Strongly connected components (Tarjan) of the net graph "gate input -> gate output" */
+function findFeedbackLoops(edges: Map<number, Set<number>>): FeedbackLoops {
+  const loopOf = new Map<number, number>();
+  const index = new Map<number, number>();
+  const low = new Map<number, number>();
+  const stack: number[] = [];
+  const onStack = new Set<number>();
+  let loops = 0;
+  const visit = (v: number) => {
+    index.set(v, index.size);
+    low.set(v, index.get(v)!);
+    stack.push(v);
+    onStack.add(v);
+    for (const w of edges.get(v) ?? []) {
+      if (!index.has(w)) {
+        visit(w);
+        low.set(v, Math.min(low.get(v)!, low.get(w)!));
+      } else if (onStack.has(w)) low.set(v, Math.min(low.get(v)!, index.get(w)!));
+    }
+    if (low.get(v) !== index.get(v)) return;
+    const members = stack.splice(stack.lastIndexOf(v));
+    for (const m of members) onStack.delete(m);
+    if (members.length > 1 || edges.get(v)?.has(v)) {
+      for (const m of members) loopOf.set(m, loops);
+      loops++;
+    }
+  };
+  for (const v of edges.keys()) if (!index.has(v)) visit(v);
+  const feeds = new Map<number, number[]>();
+  for (const [from, tos] of edges) {
+    for (const to of tos) {
+      const loop = loopOf.get(to);
+      if (loop !== undefined && loopOf.get(from) !== loop) feeds.set(from, [...(feeds.get(from) ?? []), loop]);
+    }
+  }
+  return { loopOf, feeds };
+}
 
 interface GateRuntime {
   prevClk?: LogicValue;
@@ -82,6 +131,7 @@ export class DigitalEngine {
   private clockNextTogglePs = new Map<string, number>();
   private clockLevel = new Map<string, boolean>();
   private lastTopologySig = '';
+  private loops: FeedbackLoops = { loopOf: new Map(), feeds: new Map() };
 
   private getProtocolDevice(comp: PlacedComponent, deviceId: string): ProtocolDevice | null {
     const key = `${comp.id}|${deviceId}`;
@@ -171,6 +221,7 @@ export class DigitalEngine {
     logicByComp: Record<string, Record<string, LogicValue>>;
     fpgaTelemetry: Record<string, FpgaTelemetry>;
     lcdLinesByComp: Record<string, [string, string]>;
+    displays: Record<string, DeviceDisplay>;
   } {
     const fpgaTelemetry = this.syncFpgaCode(components);
     const tStartPs = Math.round(tStartSec * 1e12);
@@ -232,6 +283,25 @@ export class DigitalEngine {
     if (topoChanged) {
       this.lastTopologySig = topoSig;
       this.queue.clear();
+    }
+
+    if (topoChanged) {
+      const edges = new Map<number, Set<number>>();
+      for (const comp of components) {
+        const pins = getComponentDef(comp, customIcs).pins;
+        const nodesOf = (direction: 'in' | 'out') =>
+          pins
+            .filter((p) => p.direction === direction && p.domain !== 'power' && p.domain !== 'analog')
+            .map((p) => netlist.pinToNode[`${comp.id}:${p.id}`] ?? 0)
+            .filter((node) => node > 0);
+        const outs = nodesOf('out');
+        for (const from of nodesOf('in')) {
+          let tos = edges.get(from);
+          if (!tos) edges.set(from, (tos = new Set()));
+          for (const to of outs) tos.add(to);
+        }
+      }
+      this.loops = findFeedbackLoops(edges);
     }
 
     // Identify which nodes are driven by digital/FPGA outputs vs analog/MCU nets
@@ -733,9 +803,11 @@ export class DigitalEngine {
     for (const comp of components) {
       if (comp.type.startsWith('gate_')) gateOutByNode.set(getPinNode(comp.id, 'y'), `${comp.id}:y`);
     }
+    // A free-running loop (ring oscillator) gets a budget per step so the rest of the logic still runs
+    const loopEvents = new Map<number, number>();
+    const deferred: Array<{ netId: string; value: LogicValue }> = [];
     while (this.queue.size > 0 && this.queue.peekTime() <= tEndPs && processedEvents < maxEvents) {
       const evt = this.queue.pop()!;
-      processedEvents++;
       if (!evt.netId.startsWith('net:')) continue;
       const node = Number.parseInt(evt.netId.slice(4), 10);
       // A gate that changed its mind before this edge arrived swallows the pulse (lets cross-coupled latches settle)
@@ -756,6 +828,17 @@ export class DigitalEngine {
       const prev = this.netLogic.get(node);
       const isAnalogEdge = analogUpdatedNodes.delete(node);
       if (prev === value && !topoChanged && !isAnalogEdge) continue;
+      const loop = this.loops.loopOf.get(node);
+      if (loop !== undefined) {
+        const used = (loopEvents.get(loop) ?? 0) + 1;
+        loopEvents.set(loop, used);
+        if (used > LOOP_EVENT_BUDGET) {
+          deferred.push({ netId: evt.netId, value: evt.value });
+          continue;
+        }
+      }
+      processedEvents++;
+      for (const fed of this.loops.feeds.get(node) ?? []) loopEvents.set(fed, 0);
       this.netLogic.set(node, value);
 
       const consumers = nodeToConsumers.get(node);
@@ -765,6 +848,8 @@ export class DigitalEngine {
         }
       }
     }
+
+    deferred.forEach((e, i) => this.queue.push(tEndPs + GATE_DELAY_PS + i, e.netId, e.value));
 
     // Refresh FPGA telemetry snapshot after evaluations
     const refreshedFpga = this.syncFpgaCode(components);
@@ -963,6 +1048,9 @@ export class DigitalEngine {
       }
     }
 
-    return { drivers, logicByComp, fpgaTelemetry: refreshedFpga, lcdLinesByComp };
+    const displays = collectDisplays(this.protocolDevices);
+    for (const [id, d] of Object.entries(displays)) if (d.kind === 'charlcd') lcdLinesByComp[id] = d.lines as [string, string];
+
+    return { drivers, logicByComp, fpgaTelemetry: refreshedFpga, lcdLinesByComp, displays };
   }
 }

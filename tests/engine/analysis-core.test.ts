@@ -241,7 +241,7 @@ describe('spectrum', () => {
     const r = fftAnalysis({ doc, node: node(doc, 'C1.a'), sampleRate: 64_000, samples: 1024, settle: 0.005, window: 'hann' });
     expect(r.fundamental!.freq).toBeCloseTo(1000, -1);
     // |H| at 1 kHz for f3 = 1591.5 Hz is 0.847; backward Euler at this step adds a little damping
-    expect(r.fundamental!.amplitude / (2 / Math.hypot(1, 1000 / F3))).toBeCloseTo(1, 1);
+    expect(r.fundamental!.amplitude / (2 / Math.hypot(1, 1000 / F3))).toBeCloseTo(1, 2);
     expect(r.signal).toHaveLength(1024);
     expect(() => fftAnalysis({ doc, node: 1, sampleRate: 1, samples: 16384, settle: 0, window: 'hann' })).toThrow(/solver steps/);
   }, 30_000);

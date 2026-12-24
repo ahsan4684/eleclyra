@@ -39,7 +39,7 @@ import {
   type AVRTimerConfig,
 } from 'avr8js';
 
-export type AvrChipId = 'atmega328p' | 'atmega32' | 'atmega16' | 'atmega8' | 'atmega2560';
+export type AvrChipId = 'atmega328p' | 'atmega32' | 'atmega16' | 'atmega8' | 'atmega2560' | 'attiny85';
 export type AvrPortName = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'J' | 'K' | 'L';
 
 export interface AvrRoute {
@@ -519,6 +519,77 @@ function megaRegisters(): AvrChip['registers'] {
   return out;
 }
 
+// ---------------------------------------------------------------------------------------------
+// ATtiny85: PORTB, Timer0, ADC, INT0 and EEPROM (Timer1 and USI are not modelled)
+
+function buildTiny85(cpu: CPU, freqHz: number): Omit<AvrCore, 'cpu'> {
+  const portB = new AVRIOPort(cpu, {
+    PIN: 0x36,
+    DDR: 0x37,
+    PORT: 0x38,
+    externalInterrupts: [null, null, { EICR: 0x55, EIMSK: 0x5b, EIFR: 0x5a, index: 6, iscOffset: 0, interrupt: 0x01 }],
+  });
+  const config: AVRTimerConfig = {
+    ...timer0Config,
+    captureInterrupt: 0,
+    compAInterrupt: 0x0a,
+    compBInterrupt: 0x0b,
+    ovfInterrupt: 0x05,
+    TIFR: 0x58,
+    TIMSK: 0x59,
+    TOV: 0x02,
+    OCFA: 0x10,
+    OCFB: 0x08,
+    TOIE: 0x02,
+    OCIEA: 0x10,
+    OCIEB: 0x08,
+    TCCRA: 0x4a,
+    TCCRB: 0x53,
+    TCNT: 0x52,
+    OCRA: 0x49,
+    OCRB: 0x48,
+    compPortA: 0x38,
+    compPinA: 0,
+    compPortB: 0x38,
+    compPinB: 1,
+  };
+  const timers = [new AVRTimer(cpu, config)];
+  hookTimerFlags(cpu, timers, [config]);
+  // The chip has no USART: its registers are parked above RAMEND where no program reaches them
+  const usart = new AVRUSART(cpu, { ...usart0Config, UCSRA: 0x300, UCSRB: 0x301, UCSRC: 0x302, UBRRL: 0x304, UBRRH: 0x305, UDR: 0x306 }, freqHz);
+  const channels: ADCMuxConfiguration = {
+    12: { type: ADCMuxInputType.Constant, voltage: 1.1 },
+    13: { type: ADCMuxInputType.Constant, voltage: 0 },
+  };
+  for (const c of range(4)) channels[c] = { type: ADCMuxInputType.SingleEnded, channel: c };
+  const adc = new AVRADC(cpu, {
+    ...adcConfig,
+    ADMUX: 0x27,
+    ADCSRA: 0x26,
+    ADCSRB: 0x23,
+    ADCL: 0x24,
+    ADCH: 0x25,
+    DIDR0: 0x34,
+    adcInterrupt: 0x08,
+    numChannels: 4,
+    muxInputMask: 0x0f,
+    muxChannels: channels,
+    adcReferences: [ADCReference.AVCC, ADCReference.AREF, ADCReference.Internal1V1, ADCReference.Internal1V1],
+  });
+  new AVREEPROM(cpu, new EEPROMMemoryBackend(512), { ...eepromConfig, EECR: 0x3c, EEDR: 0x3d, EEARL: 0x3e, EEARH: 0x3f, eepromReadyInterrupt: 0x06 });
+  return { ports: { B: portB }, adc, usart, timers };
+}
+
+const tiny85Registers: AvrChip['registers'] = (
+  [
+    ['GPIO Port B', 'PINB', 0x36], ['GPIO Port B', 'DDRB', 0x37], ['GPIO Port B', 'PORTB', 0x38],
+    ['Timer/Counter 0', 'TCCR0A', 0x4a], ['Timer/Counter 0', 'TCCR0B', 0x53], ['Timer/Counter 0', 'TCNT0', 0x52],
+    ['Timer/Counter 0', 'OCR0A', 0x49], ['Timer/Counter 0', 'OCR0B', 0x48], ['Timer/Counter 0', 'TIMSK', 0x59],
+    ['ADC', 'ADMUX', 0x27], ['ADC', 'ADCSRA', 0x26], ['ADC', 'ADCH', 0x25], ['ADC', 'ADCL', 0x24],
+    ['CPU / System', 'SPL', 0x5d], ['CPU / System', 'SPH', 0x5e], ['CPU / System', 'SREG', 0x5f],
+  ]
+);
+
 export const AVR_CHIPS: Record<Exclude<AvrChipId, 'atmega328p'>, AvrChip> = {
   atmega32: classicChip(
     'ATmega32',
@@ -542,6 +613,17 @@ export const AVR_CHIPS: Record<Exclude<AvrChipId, 'atmega328p'>, AvrChip> = {
     { int0: 0x01, int1: 0x02, t2comp: 0x03, t2ovf: 0x04, t1capt: 0x05, t1compa: 0x06, t1compb: 0x07, t1ovf: 0x08, t0ovf: 0x09, spi: 0x0a, rxc: 0x0b, udre: 0x0c, txc: 0x0d, adc: 0x0e, ee: 0x0f },
     { portA: false, eeprom: 512, large: false },
   ),
+  attiny85: {
+    name: 'ATtiny85',
+    flashWords: 0x1000,
+    ramEnd: 0x25f,
+    routes: [0, 1, 2, 3, 4].map((bit) => ({ pinId: `pb${bit}`, port: 'B', bit, adcChannel: [undefined, undefined, 1, 3, 2][bit] })),
+    io: { B: { PIN: 0x36, DDR: 0x37, PORT: 0x38 } },
+    ocr: [0x49, 0x48],
+    registers: tiny85Registers,
+    led: { ddrIo: 0x17, portIo: 0x18, bit: 0 },
+    build: buildTiny85,
+  },
   atmega2560: {
     name: 'ATmega2560',
     flashWords: 0x20000,

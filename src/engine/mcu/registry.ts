@@ -179,6 +179,7 @@ registerMcuArchitecture({
     new AvrMcuInstance(clockHz, {
       architecture: 'avr_attiny85',
       displayName: 'ATtiny85 (avr8js)',
+      chip: 'attiny85',
       pinRoutes: [
         { pinId: 'pb0', port: 'B', bit: 0 },
         { pinId: 'pb1', port: 'B', bit: 1 },

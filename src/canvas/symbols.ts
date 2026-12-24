@@ -1,15 +1,17 @@
 import { getAllWorldPins, getComponentDef } from '../engine/catalog.ts';
-import { getBrainAccentColor } from '../engine/customIc/packages.ts';
 import type { CustomIcDefinition } from '../engine/customIc/types.ts';
 import { isMcuComponentType } from '../engine/mcu/registry.ts';
 import type {
+  ComponentDefinition,
   ComponentTelemetry,
   FpgaTelemetry,
   McuTelemetry,
   PlacedComponent,
 } from '../engine/types.ts';
+import { drawChip } from './chip.ts';
 import { drawDmmSymbol } from './dmmSymbol.ts';
 import { drawExtendedComponentSymbol } from './extendedSymbols.ts';
+import { BACKDROP, drawGlow, LOD, MONO, textWidth, uprightText, voltageToColor } from './theme.ts';
 
 const RESISTOR_BAND_COLORS = [
   '#1e293b', // 0 Black
@@ -75,32 +77,120 @@ export interface SymbolRenderContext {
   customIc?: CustomIcDefinition;
   nodeVoltages?: Float64Array;
   pinToNode?: Record<string, number>;
+  /** Wire vertex keys, used to mark which pins are connected */
+  wired?: Map<number, string>;
   zoom: number;
   timeSec: number;
 }
 
+export function vertexKey(x: number, y: number): number {
+  return Math.round(x) * 1_000_003 + Math.round(y);
+}
+
+export interface ComponentGeometry {
+  def: ComponentDefinition;
+  customIc: CustomIcDefinition | undefined;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  pins: Array<{ pinId: string; label: string; x: number; y: number }>;
+}
+
+// components are immutable in the store, so their geometry is computed once per object
+const geometries = new WeakMap<PlacedComponent, ComponentGeometry>();
+
+export function componentGeometry(comp: PlacedComponent, customIc?: CustomIcDefinition): ComponentGeometry {
+  let geo = geometries.get(comp);
+  if (!geo || geo.customIc !== customIc) {
+    const map = customIc ? { [customIc.id]: customIc } : undefined;
+    const def = getComponentDef(comp, map);
+    const turned = comp.rotation === 90 || comp.rotation === 270;
+    const w = turned ? def.height : def.width;
+    const h = turned ? def.width : def.height;
+    geo = {
+      def,
+      customIc,
+      left: comp.x - w / 2,
+      top: comp.y - h / 2,
+      right: comp.x + w / 2,
+      bottom: comp.y + h / 2,
+      pins: getAllWorldPins(comp, map),
+    };
+    geometries.set(comp, geo);
+  }
+  return geo;
+}
+
+/** Part types with a hand-drawn symbol; everything else is drawn as a chip or module. */
+const EXTENDED_SYMBOLS = new Set([
+  'battery', 'current_source', 'solar_cell', 'fuse', 'ptc_fuse', 'breaker', 'ldr', 'thermistor', 'varistor',
+  'tvs_diode', 'solenoid', 'transformer', 'coupled_inductor', 'transformer_ct', 'photodiode', 'varactor',
+  'tunnel_diode', 'diac', 'bridge_rectifier', 'darlington_npn', 'nmos_depletion', 'jfet_n', 'igbt', 'scr', 'triac',
+  'optocoupler', 'dc_motor', 'stepper_motor', 'servo_motor',
+]);
+const BASIC_SYMBOLS = new Set([
+  'ground', 'dc_source', 'func_gen', 'resistor', 'potentiometer', 'capacitor', 'inductor', 'switch_spst', 'pushbutton',
+  'diode', 'zener', 'led', 'npn_bjt', 'nmos', 'opamp', 'clock', 'logic_in', 'logic_probe', 'gate_and', 'gate_nand',
+  'gate_or', 'gate_nor', 'gate_xor', 'gate_not', 'dff', 'seven_seg', 'relay', 'pnp_bjt', 'pmos', 'jkff', 'counter4',
+  'mux4', 'lcd_16x2',
+]);
+
+function isChip(comp: PlacedComponent): boolean {
+  if (comp.type === 'dmm') return false;
+  if (isMcuComponentType(comp.type) || comp.type === 'fpga' || comp.type === 'custom_ic') return true;
+  if (EXTENDED_SYMBOLS.has(comp.type)) return false;
+  return typeof comp.props.deviceId === 'string' || !BASIC_SYMBOLS.has(comp.type);
+}
+
 export function drawComponent(rc: SymbolRenderContext): void {
-  const { ctx, comp, selected, hovered, telemetry, mcu, fpga, customIc } = rc;
-  const customMap = customIc ? { [customIc.id]: customIc } : undefined;
-  const def = getComponentDef(comp, customMap);
+  const { ctx, comp, selected, hovered, telemetry, mcu, fpga, customIc, zoom } = rc;
+  const geo = componentGeometry(comp, customIc);
+  const def = geo.def;
+
+  // Selection / hover frame
+  if (selected || hovered) {
+    const x = geo.left - 5;
+    const y = geo.top - 5;
+    const w = geo.right - geo.left + 10;
+    const h = geo.bottom - geo.top + 10;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 9);
+    ctx.fillStyle = selected ? 'rgba(34, 211, 238, 0.07)' : 'rgba(148, 163, 184, 0.06)';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, 0.8 / zoom);
+    ctx.strokeStyle = selected ? 'rgba(34, 211, 238, 0.45)' : 'rgba(148, 163, 184, 0.35)';
+    ctx.stroke();
+    if (selected) {
+      const k = Math.min(12, w / 4, h / 4);
+      ctx.beginPath();
+      for (const [cx, cy, sx, sy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]] as const) {
+        ctx.moveTo(cx, cy + sy * k);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(cx + sx * k, cy);
+      }
+      ctx.lineWidth = Math.max(2.2, 1.6 / zoom);
+      ctx.strokeStyle = '#22d3ee';
+      ctx.stroke();
+    }
+  }
+
+  if (zoom < LOD.detail) {
+    // far away: one block per part is all that can be seen
+    if (isChip(comp)) drawChip({ ctx, comp, def, telemetry, mcu, fpga, customIc, zoom });
+    else {
+      ctx.fillStyle = telemetry?.overloaded ? '#ef4444' : '#47628a';
+      ctx.fillRect(comp.x - (geo.right - geo.left) * 0.3, comp.y - (geo.bottom - geo.top) * 0.25, (geo.right - geo.left) * 0.6, (geo.bottom - geo.top) * 0.5);
+    }
+    return;
+  }
+
+  const chip = isChip(comp);
+  if (chip) drawChip({ ctx, comp, def, telemetry, mcu, fpga, customIc, zoom });
 
   ctx.save();
   ctx.translate(comp.x, comp.y);
   ctx.rotate((comp.rotation * Math.PI) / 180);
-
-  // Selection / hover halo
-  if (selected || hovered) {
-    ctx.save();
-    ctx.strokeStyle = selected ? '#00f0ff' : 'rgba(148, 163, 184, 0.55)';
-    ctx.lineWidth = selected ? 1.75 : 1;
-    ctx.setLineDash(selected ? [] : [4, 4]);
-    ctx.fillStyle = selected ? 'rgba(0, 240, 255, 0.06)' : 'rgba(148, 163, 184, 0.04)';
-    ctx.beginPath();
-    ctx.roundRect(-def.width / 2 - 4, -def.height / 2 - 4, def.width + 8, def.height + 8, 8);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-  }
 
   // Draw lead stubs from body to pin coordinates
   ctx.strokeStyle = '#94a3b8';
@@ -108,9 +198,11 @@ export function drawComponent(rc: SymbolRenderContext): void {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  if (comp.type === 'dmm') {
+  if (chip) {
+    // already drawn upright above
+  } else if (comp.type === 'dmm') {
     drawDmmSymbol(ctx, comp, telemetry);
-  } else if (typeof comp.props.deviceId === 'string' && !isMcuComponentType(comp.type) && comp.type !== 'fpga') {
+  } else if (typeof comp.props.deviceId === 'string') {
     drawExtendedComponentSymbol(ctx, comp, def, telemetry);
   } else switch (comp.type) {
     case 'ground': {
@@ -186,6 +278,12 @@ export function drawComponent(rc: SymbolRenderContext): void {
         ctx.lineTo(0, 6);
         ctx.lineTo(16, 6);
         ctx.lineTo(16, -8);
+      } else if (wf === 'pwl') {
+        ctx.moveTo(-16, 6);
+        ctx.lineTo(-9, -8);
+        ctx.lineTo(1, -8);
+        ctx.lineTo(7, 2);
+        ctx.lineTo(16, 2);
       } else if (wf === 'triangle') {
         ctx.moveTo(-16, 6);
         ctx.lineTo(-8, -8);
@@ -298,9 +396,9 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.stroke();
       if (polarized) {
         ctx.fillStyle = failed ? '#ef4444' : '#38bdf8';
-        ctx.font = 'bold 11px ui-monospace, monospace';
+        ctx.font = `bold 11px ${MONO}`;
         ctx.textAlign = 'center';
-        ctx.fillText('+', -14, -13);
+        uprightText(ctx, '+', -14, -17, comp.rotation);
       }
       break;
     }
@@ -419,24 +517,12 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.lineTo(40, 0);
       ctx.stroke();
 
-      // Real luminous bloom proportional to MNA junction current
+      // bloom proportional to junction current
       if (bright > 0.02 || overloaded) {
-        const radius = 22 + Math.min(24, bright * 18);
-        const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, radius);
-        if (overloaded) {
-          grad.addColorStop(0, 'rgba(255, 80, 40, 0.95)');
-          grad.addColorStop(0.5, 'rgba(239, 68, 68, 0.45)');
-          grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
-        } else {
-          const alpha = Math.min(0.95, 0.2 + bright * 0.7);
-          grad.addColorStop(0, `${pal.glow}${alpha})`);
-          grad.addColorStop(0.5, `${pal.glow}${(alpha * 0.45).toFixed(2)})`);
-          grad.addColorStop(1, `${pal.glow}0)`);
-        }
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(0, 0, radius, 0, Math.PI * 2);
-        ctx.fill();
+        const radius = 24 + Math.min(28, bright * 20);
+        const hex = overloaded ? '#ff5028' : pal.hex;
+        drawGlow(ctx, 0, 0, radius, hex, overloaded ? 1 : 0.25 + bright * 0.75);
+        if (bright > 0.4) drawGlow(ctx, 0, 0, radius * 0.45, '#ffffff', Math.min(0.55, bright * 0.45));
       }
 
       ctx.fillStyle = bright > 0.05 ? pal.hex : '#0f172a';
@@ -550,9 +636,9 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.stroke();
 
       ctx.fillStyle = '#38bdf8';
-      ctx.font = 'bold 12px monospace';
-      ctx.fillText('+', -20, -16);
-      ctx.fillText('−', -20, 24);
+      ctx.font = `bold 12px ${MONO}`;
+      uprightText(ctx, '+', -18, -15, comp.rotation);
+      uprightText(ctx, '−', -18, 15, comp.rotation);
       break;
     }
 
@@ -588,10 +674,10 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.stroke();
 
       ctx.fillStyle = val === 'X' ? '#f59e0b' : active ? '#00f0ff' : '#94a3b8';
-      ctx.font = 'bold 13px ui-monospace, monospace';
+      ctx.font = `bold 13px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(comp.type === 'clock' ? 'CLK' : val, 0, 1);
+      uprightText(ctx, comp.type === 'clock' ? 'CLK' : val, 0, 1, comp.rotation);
       break;
     }
 
@@ -644,10 +730,10 @@ export function drawComponent(rc: SymbolRenderContext): void {
       }
 
       ctx.fillStyle = '#93c5fd';
-      ctx.font = 'bold 10px ui-monospace, monospace';
+      ctx.font = `bold 10px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      if (!isNot) ctx.fillText(def.shortName, -2, 0);
+      if (!isNot) uprightText(ctx, def.shortName, -2, 0, comp.rotation);
       break;
     }
 
@@ -679,12 +765,10 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.stroke();
 
       ctx.fillStyle = '#c7d2fe';
-      ctx.font = 'bold 10px ui-monospace, monospace';
-      ctx.textAlign = 'left';
-      ctx.fillText('D', -22, -17);
-      ctx.textAlign = 'right';
-      ctx.fillText('Q', 22, -17);
-      ctx.fillText('!Q', 22, 23);
+      ctx.font = `bold 10px ${MONO}`;
+      uprightText(ctx, 'D', -17, -19, comp.rotation);
+      uprightText(ctx, 'Q', 18, -19, comp.rotation);
+      uprightText(ctx, '!Q', 17, 20, comp.rotation);
       break;
     }
 
@@ -725,9 +809,26 @@ export function drawComponent(rc: SymbolRenderContext): void {
         const on = curMa > 0.3;
         const alpha = on ? Math.min(1, 0.3 + (curMa / 15) * 0.7) : 0.12;
         const [sx, sy, sw, sh] = segGeom[i]!;
-        ctx.fillStyle = on ? `${pal.glow}${alpha})` : 'rgba(51, 65, 85, 0.25)';
+        if (on) drawGlow(ctx, sx + sw / 2, sy + sh / 2, 24, pal.hex, alpha * 0.5);
+        ctx.fillStyle = on ? `${pal.glow}${alpha})` : 'rgba(51, 65, 85, 0.28)';
+        const t = Math.min(sw, sh) / 2;
         ctx.beginPath();
-        ctx.roundRect(sx, sy, sw, sh, 3);
+        if (sw > sh) {
+          ctx.moveTo(sx, sy + t);
+          ctx.lineTo(sx + t, sy);
+          ctx.lineTo(sx + sw - t, sy);
+          ctx.lineTo(sx + sw, sy + t);
+          ctx.lineTo(sx + sw - t, sy + sh);
+          ctx.lineTo(sx + t, sy + sh);
+        } else {
+          ctx.moveTo(sx + t, sy);
+          ctx.lineTo(sx + sw, sy + t);
+          ctx.lineTo(sx + sw, sy + sh - t);
+          ctx.lineTo(sx + t, sy + sh);
+          ctx.lineTo(sx, sy + sh - t);
+          ctx.lineTo(sx, sy + t);
+        }
+        ctx.closePath();
         ctx.fill();
       }
       break;
@@ -805,7 +906,7 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.stroke();
 
       ctx.fillStyle = '#94a3b8';
-      ctx.font = 'bold 8px ui-monospace, monospace';
+      ctx.font = `bold 8px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('NO', 22, -28);
@@ -923,14 +1024,11 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.stroke();
 
       ctx.fillStyle = '#c7d2fe';
-      ctx.font = 'bold 10px ui-monospace, monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('J', -22, -20);
-      ctx.fillText('K', -22, 20);
-      ctx.textAlign = 'right';
-      ctx.fillText('Q', 22, -20);
-      ctx.fillText('!Q', 22, 20);
+      ctx.font = `bold 10px ${MONO}`;
+      uprightText(ctx, 'J', -18, -20, comp.rotation);
+      uprightText(ctx, 'K', -18, 20, comp.rotation);
+      uprightText(ctx, 'Q', 19, -20, comp.rotation);
+      uprightText(ctx, '!Q', 17, 20, comp.rotation);
 
       const qHigh = telemetry?.logicStates?.q === '1';
       ctx.fillStyle = qHigh ? '#00f0ff' : '#334155';
@@ -977,7 +1075,7 @@ export function drawComponent(rc: SymbolRenderContext): void {
       const hexVal = (b0 + b1 + b2 + b3).toString(16).toUpperCase();
 
       ctx.fillStyle = '#94a3b8';
-      ctx.font = 'bold 8px ui-monospace, monospace';
+      ctx.font = `bold 8px ${MONO}`;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
       ctx.fillText('CLK', -24, -40);
@@ -992,11 +1090,11 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.fillText('RCO', 28, 40);
 
       ctx.fillStyle = '#00f0ff';
-      ctx.font = 'bold 14px ui-monospace, monospace';
+      ctx.font = `bold 14px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.fillText(hexVal, 0, -14);
       ctx.fillStyle = '#64748b';
-      ctx.font = 'bold 8px ui-monospace, monospace';
+      ctx.font = `bold 8px ${MONO}`;
       ctx.fillText('4-BIT', 0, 4);
       break;
     }
@@ -1029,7 +1127,7 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.stroke();
 
       ctx.fillStyle = '#94a3b8';
-      ctx.font = 'bold 8px ui-monospace, monospace';
+      ctx.font = `bold 8px ${MONO}`;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
       ctx.fillText('0', -22, -40);
@@ -1043,7 +1141,7 @@ export function drawComponent(rc: SymbolRenderContext): void {
       ctx.fillText('Y', 22, 0);
 
       ctx.fillStyle = '#00f0ff';
-      ctx.font = 'bold 9px ui-monospace, monospace';
+      ctx.font = `bold 9px ${MONO}`;
       ctx.textAlign = 'center';
       ctx.fillText('MUX', 2, -10);
       break;
@@ -1088,7 +1186,7 @@ export function drawComponent(rc: SymbolRenderContext): void {
       const line0 = telemetry?.lcdLines?.[0] ?? 'Eleclyra        ';
       const line1 = telemetry?.lcdLines?.[1] ?? '16x2 HD44780 LCD';
       ctx.fillStyle = blPalette.text;
-      ctx.font = 'bold 13px ui-monospace, monospace';
+      ctx.font = `bold 13px ${MONO}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(line0.slice(0, 16), -92, -20);
@@ -1096,280 +1194,11 @@ export function drawComponent(rc: SymbolRenderContext): void {
 
       // Pin labels along bottom bezel edge
       ctx.fillStyle = '#94a3b8';
-      ctx.font = 'bold 8px ui-monospace, monospace';
+      ctx.font = `bold 8px ${MONO}`;
       ctx.textAlign = 'center';
       for (const p of def.pins) {
         ctx.fillText(p.label, p.dx, 40);
       }
-      break;
-    }
-
-    case 'fpga':
-    case 'mcu_rv32':
-    case 'mcu_avr':
-    case 'mcu_rp2040': {
-      const isMcu = isMcuComponentType(comp.type);
-      const hw = def.width / 2 - 14;
-      const hh = def.height / 2 - 8;
-      const accent =
-        comp.type === 'mcu_avr'
-          ? '#10b981'
-          : comp.type === 'mcu_rp2040'
-            ? '#f59e0b'
-            : isMcu
-              ? '#00f0ff'
-              : '#a855f7';
-      const innerStroke =
-        comp.type === 'mcu_avr'
-          ? 'rgba(16, 185, 129, 0.24)'
-          : comp.type === 'mcu_rp2040'
-            ? 'rgba(245, 158, 11, 0.24)'
-            : isMcu
-              ? 'rgba(0, 240, 255, 0.22)'
-              : 'rgba(168, 85, 247, 0.24)';
-
-      // Pin stubs
-      ctx.beginPath();
-      for (const p of def.pins) {
-        const bx = p.dx <= -hw ? -hw : p.dx >= hw ? hw : p.dx;
-        const by = p.dy <= -hh ? -hh : p.dy >= hh ? hh : p.dy;
-        ctx.moveTo(p.dx, p.dy);
-        ctx.lineTo(bx, by);
-      }
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 1.75;
-      ctx.stroke();
-
-      // Package chip body
-      ctx.fillStyle = '#090f1d';
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, hw * 2, hh * 2, 8);
-      ctx.fill();
-      ctx.stroke();
-
-      // Subtle inner silicon die frame
-      ctx.strokeStyle = innerStroke;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(-hw + 18, -hh + 28, hw * 2 - 36, hh * 2 - 56);
-
-      // Pin labels inside chip edge (shows Verilog mapped signal when rebound)
-      const fpgaBindingMap =
-        !isMcu && fpga?.pinBindings
-          ? new Map(fpga.pinBindings.map((b) => [b.pinId, b]))
-          : null;
-      ctx.font = '10px ui-monospace, monospace';
-      ctx.textBaseline = 'middle';
-      for (const p of def.pins) {
-        const binding = fpgaBindingMap?.get(p.id);
-        const mappedSuffix =
-          binding?.flatPort && binding.flatPort.toLowerCase() !== p.id.toLowerCase()
-            ? `:${binding.flatPort}`
-            : '';
-        const text = `${p.label}${mappedSuffix}`;
-        ctx.fillStyle = binding?.direction === 'unused' ? '#475569' : '#94a3b8';
-        if (p.dx < -hw + 2) {
-          ctx.textAlign = 'left';
-          ctx.fillText(text, -hw + 5, p.dy);
-        } else if (p.dx > hw - 2) {
-          ctx.textAlign = 'right';
-          ctx.fillText(text, hw - 5, p.dy);
-        } else {
-          ctx.textAlign = 'center';
-          ctx.fillText(text, p.dx, hh - 9);
-        }
-      }
-
-      // Header & live status
-      const devId = typeof comp.props.deviceId === 'string' ? comp.props.deviceId : '';
-      const fpgaProfileId = String(
-        fpga?.boardProfile ?? comp.props.boardProfile ?? 'ice40_hx8k',
-      );
-      const titleText = devId
-        ? def.shortName.toUpperCase()
-        : comp.type === 'mcu_avr'
-          ? 'ATMEGA328P AVR8'
-          : comp.type === 'mcu_rp2040'
-            ? 'RP2040 ARM M0+'
-            : isMcu
-              ? 'ELECLYRA UNO RV32'
-              : fpgaProfileId === 'artix7_35t'
-                ? 'ARTIX-7 XC7A35T'
-                : fpgaProfileId === 'ice40_up5k'
-                  ? 'ICE40-UP5K FPGA'
-                  : fpgaProfileId === 'cyclone4_ep4ce6'
-                    ? 'CYCLONE IV FPGA'
-                    : fpgaProfileId === 'generic_fpga'
-                      ? 'VERILOG FPGA'
-                      : 'ICE40-HX8K FPGA';
-      ctx.fillStyle = accent;
-      ctx.font = 'bold 11px ui-monospace, monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(titleText, 0, -hh + 14);
-
-      if (isMcu && mcu) {
-        // Live onboard LED indicator (D13 on RV32/AVR, GP25 on RP2040)
-        const ledBit = comp.type === 'mcu_rp2040' ? 25 : 13;
-        const ledOn = ((mcu.gpioOut >>> ledBit) & 1) === 1;
-        ctx.fillStyle = ledOn ? '#10b981' : '#1e293b';
-        ctx.beginPath();
-        ctx.arc(0, -14, 5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '10px ui-monospace, monospace';
-        ctx.fillText(`PC: 0x${mcu.pc.toString(16).padStart(3, '0')}`, 0, 8);
-        ctx.fillStyle = mcu.compiled ? '#10b981' : '#ef4444';
-        ctx.fillText(mcu.compiled ? `${mcu.cycles.toLocaleString()} cyc` : 'FW ERR', 0, 24);
-      } else if (!isMcu) {
-        const bankA = fpga?.bankAVccio ?? Number(comp.props.bankAVccio ?? comp.props.vdd ?? 3.3);
-        const bankB = fpga?.bankBVccio ?? Number(comp.props.bankBVccio ?? 3.3);
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '9px ui-monospace, monospace';
-        ctx.fillText(`BA:${bankA.toFixed(1)}V  BB:${bankB.toFixed(1)}V`, 0, -34);
-
-        const leds = fpga?.onboardLeds ?? 0;
-        const sws = fpga?.onboardSwitches ?? (Number(comp.props.swMask ?? 0) & 0x0f);
-
-        // 4 onboard surface-mount status LEDs (LD0..LD3)
-        for (let i = 0; i < 4; i++) {
-          const lx = -21 + i * 14;
-          const ly = -16;
-          const on = ((leds >> i) & 1) === 1;
-          ctx.fillStyle = on ? '#10b981' : '#1e293b';
-          ctx.strokeStyle = on ? '#34d399' : '#334155';
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.arc(lx, ly, 3.6, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        }
-
-        // LUT / FF utilization
-        if (fpga) {
-          ctx.fillStyle = fpga.compiled ? '#c084fc' : '#ef4444';
-          ctx.font = '10px ui-monospace, monospace';
-          ctx.fillText(
-            fpga.compiled ? `${fpga.lutCount} LUT · ${fpga.ffCount} FF` : 'SYNTH ERROR',
-            0,
-            2,
-          );
-          const cnt = fpga.regValues['count'];
-          if (cnt !== undefined) {
-            ctx.fillStyle = '#00f0ff';
-            ctx.fillText(`cnt=${cnt}`, 0, 18);
-          }
-        }
-
-        // 4 onboard DIP/slide switches (SW0..SW3)
-        for (let i = 0; i < 4; i++) {
-          const sx = -24 + i * 16;
-          const sy = 36;
-          const active = ((sws >> i) & 1) === 1;
-          ctx.fillStyle = '#0f172a';
-          ctx.strokeStyle = active ? '#00f0ff' : '#475569';
-          ctx.lineWidth = 1;
-          ctx.fillRect(sx - 4, sy - 6, 8, 12);
-          ctx.strokeRect(sx - 4, sy - 6, 8, 12);
-          ctx.fillStyle = active ? '#00f0ff' : '#64748b';
-          ctx.fillRect(sx - 2.5, active ? sy - 4.5 : sy + 0.5, 5, 4);
-        }
-      }
-      break;
-    }
-
-    case 'custom_ic': {
-      const hw = def.width / 2 - 12;
-      const hh = def.height / 2 - 10;
-      const brainMode = customIc?.brainMode ?? 'script';
-      const pkg = customIc?.packageType ?? 'dip';
-      const accent = customIc?.accentColor ?? getBrainAccentColor(brainMode);
-
-      // Pin leads connecting boundary pin positions to chip package edge
-      ctx.beginPath();
-      for (const p of def.pins) {
-        const bx = p.dx <= -hw ? -hw : p.dx >= hw ? hw : p.dx;
-        const by = p.dy <= -hh ? -hh : p.dy >= hh ? hh : p.dy;
-        ctx.moveTo(p.dx, p.dy);
-        ctx.lineTo(bx, by);
-      }
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 1.75;
-      ctx.stroke();
-
-      // Package outline (QFP adds corner chamfer look via smaller radius)
-      ctx.fillStyle = '#090f1d';
-      ctx.strokeStyle = telemetry?.scriptError ? '#f43f5e' : accent;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, hw * 2, hh * 2, pkg === 'qfp' ? 4 : 7);
-      ctx.fill();
-      ctx.stroke();
-
-      // DIP top notch or Pin-1 corner dot + BGA ball matrix
-      if (pkg === 'dip') {
-        ctx.beginPath();
-        ctx.arc(0, -hh, 7, 0, Math.PI, false);
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = accent;
-        ctx.beginPath();
-        ctx.arc(-hw + 8, -hh + 8, 2.3, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      if (pkg === 'bga') {
-        ctx.fillStyle = accent;
-        ctx.globalAlpha = 0.35;
-        for (const bx of [-12, 0, 12]) {
-          for (const by of [-8, 4, 16]) {
-            ctx.beginPath();
-            ctx.arc(bx, by, 1.8, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-        ctx.globalAlpha = 1;
-      }
-
-      // Pin labels cleanly inside edge on all 4 sides
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '9px ui-monospace, monospace';
-      for (const p of def.pins) {
-        if (p.dx < -hw + 2) {
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(p.label, -hw + 5, p.dy);
-        } else if (p.dx > hw - 2) {
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(p.label, hw - 5, p.dy);
-        } else if (p.dy < -hh + 2) {
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'top';
-          ctx.fillText(p.label, p.dx, -hh + 4);
-        } else {
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'bottom';
-          ctx.fillText(p.label, p.dx, hh - 4);
-        }
-      }
-
-      // Chip title + package & engine badge
-      ctx.fillStyle = accent;
-      ctx.font = 'bold 10.5px ui-monospace, monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(customIc?.shortName ?? def.shortName, 0, -4);
-
-      ctx.fillStyle = telemetry?.scriptError ? '#fda4af' : '#94a3b8';
-      ctx.font = '8.5px ui-monospace, monospace';
-      ctx.fillText(
-        telemetry?.scriptError ? 'ERR' : `${pkg.toUpperCase()}·${brainMode.slice(0, 3).toUpperCase()}`,
-        0,
-        10,
-      );
       break;
     }
 
@@ -1381,21 +1210,33 @@ export function drawComponent(rc: SymbolRenderContext): void {
 
   ctx.restore();
 
-  // Draw crisp unrotated label & pin pads in world coordinates
-  const pins = getAllWorldPins(comp, customMap);
-  for (const p of pins) {
-    ctx.fillStyle = '#060911';
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+  // pin pads: filled in the net colour when something is connected
+  if (zoom >= LOD.pins) {
+    ctx.lineWidth = 1.4;
+    for (const p of geo.pins) {
+      const joined = rc.wired?.has(vertexKey(p.x, p.y));
+      let fill = BACKDROP;
+      if (joined) {
+        const node = rc.pinToNode?.[`${comp.id}:${p.pinId}`];
+        fill = node !== undefined && rc.nodeVoltages ? voltageToColor(rc.nodeVoltages[node] ?? 0) : '#94a3b8';
+      }
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = joined ? fill : '#7b8aa3';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, joined ? 3 : 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 
-  // Component tag below/above component
-  if (comp.type !== 'ground') {
-    let subVal = '';
+  drawTag(ctx, comp, geo, zoom, selected);
+}
+
+/** Name (and value) below the part, on a small dark plate so wires do not run through the text. */
+function drawTag(ctx: CanvasRenderingContext2D, comp: PlacedComponent, geo: ComponentGeometry, zoom: number, selected: boolean): void {
+  if (comp.type === 'ground' || zoom < LOD.tags) return;
+  let subVal = '';
+  if (zoom >= LOD.values) {
     if (comp.type === 'resistor') subVal = formatEng(Number(comp.props.resistance ?? 220), 'Ω');
     else if (comp.type === 'capacitor') subVal = formatEng(Number(comp.props.capacitance ?? 1e-5), 'F');
     else if (comp.type === 'inductor') subVal = formatEng(Number(comp.props.inductance ?? 1e-2), 'H');
@@ -1404,18 +1245,17 @@ export function drawComponent(rc: SymbolRenderContext): void {
     else if (comp.type === 'fuse') subVal = `${Number(comp.props.ratingAmps ?? 1)}A`;
     else if (comp.type === 'zener') subVal = `${Number(comp.props.vz ?? 3.3)}V`;
     else if (comp.type === 'potentiometer') subVal = `${Math.round(Number(comp.props.wiper ?? 0.5) * 100)}%`;
-
-    const yOff =
-      comp.rotation === 90 || comp.rotation === 270
-        ? def.width / 2 + 13
-        : def.height / 2 + 12;
-
-    if (!isMcuComponentType(comp.type) && comp.type !== 'fpga' && comp.type !== 'seven_seg') {
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '10px ui-monospace, monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      ctx.fillText(subVal ? `${comp.label} · ${subVal}` : comp.label, comp.x, comp.y + yOff);
-    }
   }
+  const text = subVal ? `${comp.label} · ${subVal}` : comp.label;
+  if (!text) return;
+  const font = `10px ${MONO}`;
+  const w = textWidth(ctx, font, text) + 8;
+  const y = geo.bottom + 4;
+  ctx.fillStyle = 'rgba(5, 8, 15, 0.82)';
+  ctx.fillRect(comp.x - w / 2, y, w, 13);
+  ctx.font = font;
+  ctx.fillStyle = selected ? '#a5f3fc' : '#a3b1c6';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, comp.x, y + 7);
 }

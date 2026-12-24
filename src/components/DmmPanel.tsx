@@ -4,6 +4,7 @@ import { getAllWorldPins } from '../engine/catalog.ts';
 import { DMM_BASE_UNIT, DMM_MODE_LABEL, DMM_MODE_LIST, DMM_RANGES, dmmEng, readDmmMode } from '../engine/models/dmm.ts';
 import type { PlacedComponent } from '../engine/types.ts';
 import { useCircuitStore } from '../store/circuitStore.ts';
+import { BarGraph, SevenSegment, barFraction } from './instruments/dmmFace.tsx';
 
 /** Continuity beeper (opt-in via the `sound` prop); audible while the meter is shown in the inspector. */
 function useBeeper(on: boolean): void {
@@ -54,7 +55,10 @@ export function DmmPanel({ comp }: { comp: PlacedComponent }) {
 
   return (
     <div className="space-y-2 rounded-lg border border-amber-500/30 bg-slate-900/65 p-2.5">
-      <div className="rounded-md bg-[#b9c9a3] px-2 py-1.5 font-mono text-[#1b2616]" data-testid="dmm-readout">
+      <div
+        className="rounded-md border-4 border-slate-950 bg-gradient-to-b from-[#c3d3ac] to-[#aabb93] px-2 py-1.5 font-mono text-[#1b2616] shadow-[inset_0_2px_6px_rgba(0,0,0,0.35)]"
+        data-testid="dmm-readout"
+      >
         <div className="flex justify-between text-[10px] font-bold">
           <span>
             {[d?.auto ? 'AUTO' : '', d?.hold ? 'HOLD' : '', d?.rel ? 'REL' : '', d && d.minMax !== 'off' ? d.minMax.toUpperCase() : '', d?.beeping ? 'BEEP' : '', fuseBlown ? 'FUSE' : '']
@@ -63,11 +67,12 @@ export function DmmPanel({ comp }: { comp: PlacedComponent }) {
           </span>
           <span>{DMM_MODE_LABEL[mode]}</span>
         </div>
-        <div className="flex items-baseline justify-end gap-1.5">
-          <span className="text-4xl leading-tight font-bold">{d?.text ?? '----'}</span>
-          <span className="w-9 text-sm font-bold">{d?.unit ?? ''}</span>
+        <div className="flex items-end justify-end gap-1.5 py-1">
+          <SevenSegment text={d?.text ?? '----'} />
+          <span className="w-9 shrink-0 text-sm font-bold">{d?.unit ?? ''}</span>
         </div>
-        <div className="flex justify-between text-[10px]">
+        <BarGraph fraction={d ? barFraction(d.value, ranges[d.rangeIdx] ?? 0, d.overload) : 0} />
+        <div className="flex justify-between gap-2 pt-0.5 text-[10px]">
           <span>{d?.secondary ?? (d ? '' : 'Run the simulation')}</span>
           <span>{d ? `RNG ${d.range}` : ''}</span>
         </div>

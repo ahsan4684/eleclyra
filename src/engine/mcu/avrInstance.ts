@@ -444,6 +444,8 @@ export class AvrMcuInstance extends SketchCapableMcu {
   protected stepNative(dtSec: number): void {
     if (!this.compiledOk) return;
     this.uart.now += dtSec;
+    // writeByte refuses while the receiver is off or still shifting the previous byte
+    if (this.rxPending.length > 0 && this.usart.writeByte(this.rxPending[0]!) !== false) this.rxPending.shift();
     // Cap cycle burst per sub-step so Web Worker runs cleanly at 60fps
     const targetCycles = Math.max(1, Math.min(48_000, Math.round(dtSec * this.freqHz)));
     const stopAt = this.cpu.cycles + targetCycles;

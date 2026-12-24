@@ -3,6 +3,7 @@
  * upright: left/right pin names read horizontally inside their edge, top/bottom names vertically,
  * and the title is placed in the space the names leave free.
  */
+import { drawDeviceDisplay, SIZE } from '../components/DeviceDisplayPanel.tsx';
 import { getBrainAccentColor } from '../engine/customIc/packages.ts';
 import type { CustomIcDefinition } from '../engine/customIc/types.ts';
 import { isMcuComponentType } from '../engine/mcu/registry.ts';
@@ -119,7 +120,7 @@ function buildLayout(input: ChipRenderInput): ChipLayout {
   const hw = W / 2 - (hasLR ? 12 : 6);
   const hh = H / 2 - (hasTB ? 12 : 8);
   // boards keep a wider middle column for their status read-out
-  const minCenter = skin.board ? 50 : 15;
+  const minCenter = skin.board ? Math.min(50, hw * 0.42) : 15;
   const maxH = Math.max(14, hasLR ? hw - 4 - minCenter : hw - 4);
   const maxV = Math.max(14, hh - 4 - (hasTB && hasLR ? 8 : skin.board ? 36 : 12));
 
@@ -247,6 +248,7 @@ export function drawChip(input: ChipRenderInput): void {
 
   if (zoom < LOD.pinLabels) {
     drawFarTitle(ctx, L, zoom);
+    drawLiveScreen(ctx, L, telemetry);
     ctx.restore();
     return;
   }
@@ -264,7 +266,7 @@ export function drawChip(input: ChipRenderInput): void {
     ctx.lineWidth = 1;
     for (let i = 0; i < 4; i++) {
       ctx.beginPath();
-      ctx.arc((i & 1 ? 1 : -1) * (hw - 6), (i & 2 ? 1 : -1) * (hh - 6), 2.6, 0, Math.PI * 2);
+      ctx.arc((i & 1 ? 1 : -1) * (hw - 4.5), (i & 2 ? 1 : -1) * (hh - 4.5), 2, 0, Math.PI * 2);
       ctx.stroke();
     }
   } else {
@@ -312,6 +314,23 @@ export function drawChip(input: ChipRenderInput): void {
   }
 
   drawChipExtras(input, L, below);
+  drawLiveScreen(ctx, L, telemetry);
+  ctx.restore();
+}
+
+/** What a display part is showing right now, on a screen just above its body. */
+function drawLiveScreen(ctx: CanvasRenderingContext2D, L: ChipLayout, telemetry: ChipRenderInput['telemetry']): void {
+  const d = telemetry?.display;
+  if (!d) return;
+  const [w, h] = SIZE[d.kind];
+  const scale = d.kind === 'matrix' ? 0.5 : 0.6;
+  ctx.save();
+  ctx.translate((-w * scale) / 2, -L.hh - h * scale - 5);
+  ctx.scale(scale, scale);
+  drawDeviceDisplay(ctx, d);
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(0, 0, w, h);
   ctx.restore();
 }
 
